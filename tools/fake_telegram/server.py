@@ -4,10 +4,12 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from aiogram.methods import GetMe
+from aiogram.methods.base import Response
 from aiogram.types import Message, Update
 from aiohttp import web
 
 BOT_ID = 1
+BLOCKED_DESCRIPTION = "Forbidden: bot was blocked by the user"
 BOT_USERNAME = "sidis_fake_bot"
 DEFAULT_LIMIT = 100
 MAX_LONG_POLL = 5.0
@@ -51,6 +53,7 @@ class FakeTelegram:
         self.calls: list[Call] = []
         self.handed_at: dict[int, float] = {}
         self.sent_at: list[tuple[int, float, str]] = []
+        self.blocked_chats: set[int] = set()
         self._next_update_id = 1
         self._wake = asyncio.Event()
         self._runner: web.AppRunner | None = None
@@ -88,6 +91,10 @@ class FakeTelegram:
         self.retained[update_id] = update
         self._wake.set()
 
+    def block_chat(self, chat_id: int) -> None:
+        """Answer sendMessage for this chat with Telegram's 403, as if the user blocked the bot."""
+        self.blocked_chats.add(chat_id)
+
     def calls_to(self, method: str) -> list[Call]:
         return [call for call in self.calls if call.method == method]
 
@@ -120,6 +127,8 @@ class FakeTelegram:
             return self._ok(self._get_me())
         if method == "sendMessage":
             chat_id = int(params["chat_id"])
+            if chat_id in self.blocked_chats:
+                return self._forbidden()
             self.sent_at.append((chat_id, call.t, params["text"]))
             message = Message.model_validate(
                 {
@@ -162,6 +171,11 @@ class FakeTelegram:
         }
         fields.update(id=BOT_ID, is_bot=True, first_name="sidis", username=BOT_USERNAME)
         return model(**fields).model_dump(mode="json", exclude_none=True)
+
+    @staticmethod
+    def _forbidden() -> web.Response:
+        body = Response[bool](ok=False, error_code=403, description=BLOCKED_DESCRIPTION)
+        return web.json_response(body.model_dump(mode="json", exclude_none=True), status=403)
 
     @staticmethod
     def _ok(result: Any) -> web.Response:

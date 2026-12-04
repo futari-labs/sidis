@@ -81,7 +81,9 @@ def make_commit(
                 is_final = revision == final
                 teacher_turn = keys.turn_id(learner_key, update_id, TurnRole.TEACHER, revision)
                 teacher_turns[revision] = teacher_turn
-                status = TurnStatus.DELIVERED if is_final else TurnStatus.REJECTED
+                status = TurnStatus.REJECTED
+                if is_final:
+                    status = TurnStatus.DELIVERED if state["delivered"] else TurnStatus.UNDELIVERED
                 turns.append(
                     _turn_row(teacher_turn, session_id, state["chunk_id"], TurnRole.TEACHER, status)
                 )

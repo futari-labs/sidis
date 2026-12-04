@@ -92,8 +92,8 @@ def seeded_graph(
     return builder.compile()
 
 
-async def no_delivery(learner_key: str, text: str) -> None:
-    return None
+async def no_delivery(learner_key: str, text: str) -> bool:
+    return True
 
 
 def test_real_graph_has_no_path_violations() -> None:
