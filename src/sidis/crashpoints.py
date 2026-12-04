@@ -41,3 +41,12 @@ def receipt_fault(update_id: int) -> None:
     target = os.environ.get(FAULT_ENV_VAR)
     if target and update_id == int(target):
         raise RuntimeError("injected receipt fault")
+
+
+LIVE_RUN_ENV_VAR = "SIDIS_LIVE_RUN"
+TEST_ONLY_SETTINGS: tuple[str, ...] = (
+    ENV_VAR,
+    FAULT_ENV_VAR,
+    "TEST_GATEWAY_HANDLE_AS_TASKS",
+    "TEST_GATEWAY_HANDLER_DELAY",
+)
