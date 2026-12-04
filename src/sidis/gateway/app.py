@@ -14,11 +14,13 @@ from sidis.gateway.workers import Workers
 from sidis.graph.build import build_graph
 from sidis.graph.checkpoint import open_checkpointer
 from sidis.graph.deps import GraphDeps
+from sidis.logsafe import install as install_logsafe
 
 log = logging.getLogger(__name__)
 
 
 async def run(settings: Settings) -> None:
+    install_logsafe()
     engine = make_engine(settings.database_url)
     sessions = make_sessions(engine)
     redis = aioredis.from_url(settings.redis_url, decode_responses=True)
