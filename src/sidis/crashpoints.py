@@ -60,3 +60,13 @@ def turn_fault(update_id: int, attempt: int, node: str) -> None:
     fail_node = rest[0] if rest else DEFAULT_FAIL_NODE
     if update_id == int(target) and attempt <= int(count) and node == fail_node:
         raise RuntimeError("injected turn fault")
+
+
+LIVE_RUN_ENV_VAR = "SIDIS_LIVE_RUN"
+TEST_ONLY_SETTINGS: tuple[str, ...] = (
+    ENV_VAR,
+    FAULT_ENV_VAR,
+    FAIL_TURN_ENV_VAR,
+    "TEST_GATEWAY_HANDLE_AS_TASKS",
+    "TEST_GATEWAY_HANDLER_DELAY",
+)

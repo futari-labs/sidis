@@ -1,11 +1,18 @@
+import os
+from collections.abc import Mapping
 from functools import lru_cache
 
+from dotenv import dotenv_values
 from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from sidis.crashpoints import LIVE_RUN_ENV_VAR, TEST_ONLY_SETTINGS
+
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=".env", env_file_encoding="utf-8", extra="ignore", hide_input_in_errors=True
+    )
 
     telegram_bot_token: SecretStr
     telegram_api_base: str = "https://api.telegram.org"
@@ -47,3 +54,19 @@ class DatabaseSettings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     database_url: str = "postgresql+psycopg:///sidis"
+
+
+def guard_test_only_settings(
+    environ: Mapping[str, str] | None = None, env_file: str = ".env"
+) -> None:
+    """Exit naming the setting when a test-only setting is set outside a live run."""
+    environ = os.environ if environ is None else environ
+    if environ.get(LIVE_RUN_ENV_VAR) == "1":
+        return
+    present = {k.upper() for k, v in environ.items() if v}
+    present |= {k.upper() for k, v in dotenv_values(env_file).items() if v}
+    for name in TEST_ONLY_SETTINGS:
+        if name in present:
+            raise SystemExit(
+                f"refusing to start: test-only setting {name} is set outside a live run"
+            )

@@ -51,3 +51,15 @@ def test_retry_settings_accept_zero_delays(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setenv("LOG_PEPPER", "pepper")
     monkeypatch.setenv("TURN_RETRY_BACKOFF_SECONDS", "[0, 0]")
     assert Settings(_env_file=None).turn_retry_backoff_seconds == [0, 0]
+
+
+def test_settings_error_hides_secret_input(monkeypatch: pytest.MonkeyPatch) -> None:
+    secret = "987654:ZZZ-known-secret-token"
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", secret)
+    monkeypatch.delenv("LOG_PEPPER", raising=False)
+    with pytest.raises(ValidationError) as caught:
+        Settings(_env_file=None)
+    text = str(caught.value)
+    assert "log_pepper" in text
+    for start in range(len(secret) - 5):
+        assert secret[start : start + 6] not in text
