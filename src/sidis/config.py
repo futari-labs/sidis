@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     recursion_limit: int = 25
     reply_max_chars: int = 4000
     polling_timeout: int = 10
+    rate_limit_per_minute: int = 10
 
     test_gateway_handle_as_tasks: bool = False
     test_gateway_handler_delay: float = 0.0

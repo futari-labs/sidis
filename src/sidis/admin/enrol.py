@@ -1,4 +1,5 @@
 import secrets
+import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -6,7 +7,7 @@ from sqlalchemy import update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from sidis.db.keys import LearnerKind, learner_kind
-from sidis.db.models import IdentityMap, Learner
+from sidis.db.models import ConsentRecord, ConsentType, IdentityMap, Learner
 
 SYNTHETIC_TELEGRAM_IDS = range(10_000_000_000_000, 10_000_001_000_000)
 
@@ -34,6 +35,16 @@ async def enrol_synthetic(
         session.add(Learner(learner_key=key))
         await session.flush()
         session.add(IdentityMap(telegram_user_id=tg_id, learner_key=key))
+        session.add(
+            ConsentRecord(
+                consent_id=uuid.uuid4(),
+                learner_key=key,
+                consent_type=ConsentType.LEARNER,
+                consent_version="synthetic",
+                given_at=datetime.now(UTC),
+                recorded_by="enrol-synthetic",
+            )
+        )
     return Enrolment(key, tg_id)
 
 

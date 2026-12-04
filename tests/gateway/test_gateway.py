@@ -13,7 +13,11 @@ from tools.fake_telegram.server import FakeTelegram, private_message_update
 from sidis.admin.enrol import SYNTHETIC_TELEGRAM_IDS, enrol_synthetic, revoke_identity
 from sidis.gateway.handlers import Gateway
 from sidis.gateway.inbox import Inbox
+from sidis.gateway.ratelimit import RateLimiter
+from sidis.gateway.whitelist import Whitelist
 from tests.conftest import REDIS_PREFIX
+
+RATE_LIMIT = 10
 
 
 @dataclass
@@ -36,7 +40,8 @@ async def rig(sessions: async_sessionmaker, redis_client: aioredis.Redis) -> Asy
     bot = Bot("123456:TEST", session=AiohttpSession(api=TelegramAPIServer.from_base(fake.base_url)))
     inbox = Inbox(redis_client, REDIS_PREFIX)
     notified: list[str] = []
-    gateway = Gateway(bot, sessions, inbox, notified.append, "pepper")
+    limiter = RateLimiter(redis_client, REDIS_PREFIX, RATE_LIMIT)
+    gateway = Gateway(bot, sessions, inbox, notified.append, "pepper", Whitelist(sessions, limiter))
     dispatcher = Dispatcher()
     dispatcher.include_router(gateway.router())
     yield Rig(fake, bot, dispatcher, inbox, notified)

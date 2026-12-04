@@ -9,7 +9,9 @@ from sidis.config import Settings, guard_test_only_settings
 from sidis.db.engine import make_engine, make_sessions
 from sidis.gateway.handlers import Gateway, make_deliver
 from sidis.gateway.inbox import Inbox
+from sidis.gateway.ratelimit import RateLimiter
 from sidis.gateway.turns import TurnRunner
+from sidis.gateway.whitelist import Whitelist
 from sidis.gateway.workers import Workers
 from sidis.graph.build import build_graph
 from sidis.graph.checkpoint import open_checkpointer
@@ -49,6 +51,10 @@ async def run(settings: Settings) -> None:
                 inbox,
                 workers.notify,
                 settings.log_pepper.get_secret_value(),
+                Whitelist(
+                    sessions,
+                    RateLimiter(redis, settings.redis_prefix, settings.rate_limit_per_minute),
+                ),
                 settings.test_gateway_handler_delay,
             )
             dispatcher = Dispatcher()

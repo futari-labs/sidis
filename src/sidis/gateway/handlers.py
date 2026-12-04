@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from sidis.crashpoints import crashpoint, receipt_fault
 from sidis.gateway.identity import active_chat_id, active_learner_key, log_id
 from sidis.gateway.inbox import Inbox, InboxEntry
+from sidis.gateway.whitelist import Whitelist
 
 log = logging.getLogger(__name__)
 
@@ -27,6 +28,7 @@ class Gateway:
         inbox: Inbox,
         notify: Callable[[str], None],
         pepper: str,
+        whitelist: Whitelist,
         handler_delay: float = 0.0,
     ) -> None:
         self.bot = bot
@@ -34,6 +36,7 @@ class Gateway:
         self.inbox = inbox
         self.notify = notify
         self.pepper = pepper
+        self.whitelist = whitelist
         self.handler_delay = handler_delay
         self._background: set[asyncio.Task[None]] = set()
 
@@ -72,6 +75,11 @@ class Gateway:
         if learner_key is None:
             sender = log_id(self.pepper, message.from_user.id)
             log.info("ignored unknown or revoked sender=%s update_id=%s", sender, update_id)
+            return None
+        refusal = await self.whitelist.check(learner_key)
+        if refusal is not None:
+            sender = log_id(self.pepper, message.from_user.id)
+            log.info("refused %s sender=%s update_id=%s", refusal, sender, update_id)
             return None
         entry = InboxEntry(update_id, message.text, datetime.now(UTC).isoformat())
         return learner_key, await self.inbox.receive(learner_key, entry)
