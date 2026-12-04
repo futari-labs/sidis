@@ -4,7 +4,6 @@ from enum import StrEnum
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from sidis.gateway.consent import has_active_consent
-from sidis.gateway.ratelimit import RateLimiter
 
 
 class Refusal(StrEnum):
@@ -13,15 +12,15 @@ class Refusal(StrEnum):
 
 
 class Whitelist:
-    """Decides whether a resolved, unrevoked learner may be served. Refusals get no reply."""
+    """Decides whether a resolved, unrevoked learner has consent. Refusals get no reply.
 
-    def __init__(self, sessions: async_sessionmaker, limiter: RateLimiter) -> None:
+    The rate limit is counted by `Inbox.receive`, together with dedup, so it cannot double count.
+    """
+
+    def __init__(self, sessions: async_sessionmaker) -> None:
         self._sessions = sessions
-        self._limiter = limiter
 
     async def check(self, learner_key: str) -> Refusal | None:
         if not await has_active_consent(self._sessions, learner_key, datetime.now(UTC)):
             return Refusal.NO_CONSENT
-        if not await self._limiter.allow(learner_key):
-            return Refusal.RATE_LIMITED
         return None

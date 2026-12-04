@@ -9,7 +9,6 @@ from sidis.config import Settings, guard_test_only_settings
 from sidis.db.engine import make_engine, make_sessions
 from sidis.gateway.handlers import Gateway, make_deliver
 from sidis.gateway.inbox import Inbox
-from sidis.gateway.ratelimit import RateLimiter
 from sidis.gateway.turns import TurnRunner
 from sidis.gateway.whitelist import Whitelist
 from sidis.gateway.workers import Workers
@@ -31,7 +30,7 @@ async def run(settings: Settings) -> None:
         settings.telegram_bot_token.get_secret_value(),
         session=AiohttpSession(api=TelegramAPIServer.from_base(settings.telegram_api_base)),
     )
-    inbox = Inbox(redis, settings.redis_prefix)
+    inbox = Inbox(redis, settings.redis_prefix, settings.rate_limit_per_minute)
     try:
         async with open_checkpointer(settings.database_url) as checkpointer:
             graph = build_graph(
@@ -43,7 +42,7 @@ async def run(settings: Settings) -> None:
                 ),
                 checkpointer,
             )
-            runner = TurnRunner(graph, inbox)
+            runner = TurnRunner(graph, inbox, sessions)
             workers = Workers(inbox, runner.run, settings.max_concurrent_learners)
             gateway = Gateway(
                 bot,
@@ -51,10 +50,7 @@ async def run(settings: Settings) -> None:
                 inbox,
                 workers.notify,
                 settings.log_pepper.get_secret_value(),
-                Whitelist(
-                    sessions,
-                    RateLimiter(redis, settings.redis_prefix, settings.rate_limit_per_minute),
-                ),
+                Whitelist(sessions),
                 settings.test_gateway_handler_delay,
             )
             dispatcher = Dispatcher()

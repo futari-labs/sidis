@@ -3,7 +3,7 @@ from collections.abc import Mapping
 from functools import lru_cache
 
 from dotenv import dotenv_values
-from pydantic import SecretStr
+from pydantic import PositiveInt, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from sidis.crashpoints import LIVE_RUN_ENV_VAR, TEST_ONLY_SETTINGS
@@ -24,7 +24,7 @@ class Settings(BaseSettings):
     recursion_limit: int = 25
     reply_max_chars: int = 4000
     polling_timeout: int = 10
-    rate_limit_per_minute: int = 10
+    rate_limit_per_minute: PositiveInt = 10
 
     test_gateway_handle_as_tasks: bool = False
     test_gateway_handler_delay: float = 0.0

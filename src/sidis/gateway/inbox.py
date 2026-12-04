@@ -1,17 +1,30 @@
 import json
 from dataclasses import asdict, dataclass
+from enum import StrEnum
 
 import redis.asyncio as aioredis
 
 SEEN_TTL_SECONDS = 24 * 3600
+RATE_WINDOW_SECONDS = 60
 
+# One atomic step marks the update seen, counts it against the learner's rate window, and appends
+# it. The count runs only when `seen` is newly set, so a redelivered update never counts twice,
+# and a crash cannot separate the count from the receipt. The window opens at the learner's first
+# counted update and the key expires with it. A refused update stays seen and is not appended.
 RECEIVE_SCRIPT = """
-if redis.call('SET', KEYS[1], '1', 'NX', 'EX', ARGV[1]) then
-  redis.call('RPUSH', KEYS[2], ARGV[2])
-  redis.call('SADD', KEYS[3], ARGV[3])
-  return 1
+if not redis.call('SET', KEYS[1], '1', 'NX', 'EX', ARGV[1]) then
+  return 0
 end
-return 0
+local count = redis.call('INCR', KEYS[4])
+if count == 1 then
+  redis.call('EXPIRE', KEYS[4], ARGV[5])
+end
+if count > tonumber(ARGV[4]) then
+  return 2
+end
+redis.call('RPUSH', KEYS[2], ARGV[2])
+redis.call('SADD', KEYS[3], ARGV[3])
+return 1
 """
 
 ACK_SCRIPT = """
@@ -27,6 +40,12 @@ return 1
 """
 
 
+class Receipt(StrEnum):
+    APPENDED = "appended"
+    DUPLICATE = "duplicate"
+    RATE_LIMITED = "rate_limited"
+
+
 @dataclass(frozen=True)
 class InboxEntry:
     update_id: int
@@ -35,9 +54,10 @@ class InboxEntry:
 
 
 class Inbox:
-    def __init__(self, client: aioredis.Redis, prefix: str) -> None:
+    def __init__(self, client: aioredis.Redis, prefix: str, rate_limit_per_minute: int) -> None:
         self._client = client
         self._prefix = prefix
+        self._rate_limit = rate_limit_per_minute
         self._receive = client.register_script(RECEIVE_SCRIPT)
         self._ack = client.register_script(ACK_SCRIPT)
 
@@ -51,16 +71,23 @@ class Inbox:
     def _learners_key(self) -> str:
         return f"{self._prefix}inbox:learners"
 
-    async def receive(self, learner_key: str, entry: InboxEntry) -> bool:
-        appended = await self._receive(
+    async def receive(self, learner_key: str, entry: InboxEntry) -> Receipt:
+        outcome = await self._receive(
             keys=[
                 self._seen_key(entry.update_id),
                 self._inbox_key(learner_key),
                 self._learners_key,
+                f"{self._prefix}rate:{learner_key}",
             ],
-            args=[SEEN_TTL_SECONDS, json.dumps(asdict(entry)), learner_key],
+            args=[
+                SEEN_TTL_SECONDS,
+                json.dumps(asdict(entry)),
+                learner_key,
+                self._rate_limit,
+                RATE_WINDOW_SECONDS,
+            ],
         )
-        return bool(appended)
+        return (Receipt.DUPLICATE, Receipt.APPENDED, Receipt.RATE_LIMITED)[int(outcome)]
 
     async def head(self, learner_key: str) -> InboxEntry | None:
         raw = await self._client.lindex(self._inbox_key(learner_key), 0)

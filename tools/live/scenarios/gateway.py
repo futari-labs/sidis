@@ -7,6 +7,7 @@ from sidis.db.engine import make_engine, make_sessions
 from tools.live.checks import row_count, session_count, telegram_id_leaks
 from tools.live.env import Check, LiveEnv, live_env
 from tools.live.registry import scenario
+from tools.live.scenarios.crash import crash_then_restart
 
 SETTLE_SECONDS = 1.5
 FLOOD_MESSAGES = 50
@@ -107,3 +108,84 @@ async def gateway() -> list[Check]:
             )
         checks.append(Check("gateway: no Telegram ID leaks anywhere", not leaks, str(leaks)))
         return [*checks, *env.unexpected_crashes()]
+
+
+async def inbox_length(env: LiveEnv, learner_key: str) -> int:
+    return await env.redis.llen(f"{env.redis_prefix}inbox:{learner_key}")
+
+
+@scenario
+async def gateway_withdrawal() -> list[Check]:
+    async with live_env("gateway_withdrawal") as env:
+        a = await env.enrol("A")
+        env.start_bot()
+        await env.fake.wait_until(lambda: env.fake.calls_to("getUpdates"), 15)
+        # Hold the running turn at its commit, after its reply is sent, while later messages queue.
+        with psycopg.connect(f"dbname={env.db_name}") as hold:
+            hold.execute("LOCK TABLE raw.turn_text IN ACCESS EXCLUSIVE MODE")
+            env.fake.inject(a.telegram_user_id, "first, already running")
+            await env.fake.wait_until(lambda: env.fake.sent_to(a.telegram_user_id), 15)
+            for n in range(3):
+                env.fake.inject(a.telegram_user_id, f"queued {n}")
+            for _ in range(150):
+                if await inbox_length(env, a.learner_key) >= 4:
+                    break
+                await asyncio.sleep(0.1)
+            execute(
+                env,
+                "UPDATE consent_record SET given_at = now() - interval '30 days', "
+                "withdrawn_at = now() WHERE learner_key = %s",
+                (a.learner_key,),
+            )
+            hold.rollback()
+        for _ in range(150):
+            if await inbox_length(env, a.learner_key) == 0:
+                break
+            await asyncio.sleep(0.1)
+        await asyncio.sleep(SETTLE_SECONDS)
+        refused = env.log_text().count(f"refused no_consent learner={a.learner_key}")
+        return [
+            Check(
+                "withdrawal: only the turn already running replies",
+                len(env.fake.sent_to(a.telegram_user_id)) == 1,
+                str(len(env.fake.sent_to(a.telegram_user_id))),
+            ),
+            Check(
+                "withdrawal: the running turn has its rows, the queued ones have none",
+                row_count(env, "learner_turns", a.learner_key) == 1,
+                str(row_count(env, "learner_turns", a.learner_key)),
+            ),
+            Check("withdrawal: the inbox empties", await inbox_length(env, a.learner_key) == 0),
+            Check(
+                "withdrawal: three queued entries refused no_consent", refused == 3, str(refused)
+            ),
+            *env.unexpected_crashes(),
+        ]
+
+
+@scenario
+async def gateway_rate_after_crash() -> list[Check]:
+    async with live_env("gateway_rate_after_crash") as env:
+        a = await env.enrol("A")
+        for update_id in range(1, RATE_LIMIT + 1):
+            env.fake.inject(a.telegram_user_id, f"message {update_id}", update_id)
+        first, _, _ = await crash_then_restart(env, "after_receipt:5")
+        await env.fake.wait_until(
+            lambda: len(env.fake.sent_to(a.telegram_user_id)) >= RATE_LIMIT, 20
+        )
+        env.fake.inject(a.telegram_user_id, "the eleventh", RATE_LIMIT + 1)
+        await asyncio.sleep(SETTLE_SECONDS)
+        sends = len(env.fake.sent_to(a.telegram_user_id))
+        counted = await env.redis.get(f"{env.redis_prefix}rate:{a.learner_key}")
+        return [
+            Check("rate crash: the bot crashed after receipt", first.exit_code() == 137),
+            Check(
+                "rate crash: ten distinct messages get ten replies", sends == RATE_LIMIT, str(sends)
+            ),
+            Check(
+                "rate crash: the eleventh distinct message is refused",
+                f"refused rate_limited update_id={RATE_LIMIT + 1}" in env.log_text(),
+            ),
+            Check("rate crash: the count is eleven", counted == str(RATE_LIMIT + 1), str(counted)),
+            *env.unexpected_crashes(),
+        ]

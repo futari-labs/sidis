@@ -12,8 +12,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from sidis.crashpoints import crashpoint, receipt_fault
 from sidis.gateway.identity import active_chat_id, active_learner_key, log_id
-from sidis.gateway.inbox import Inbox, InboxEntry
-from sidis.gateway.whitelist import Whitelist
+from sidis.gateway.inbox import Inbox, InboxEntry, Receipt
+from sidis.gateway.whitelist import Refusal, Whitelist
 
 log = logging.getLogger(__name__)
 
@@ -56,16 +56,21 @@ class Gateway:
             self._fail_closed(error, update_id)
         if received is None:
             return
-        learner_key, appended = received
+        learner_key, receipt = received
         crashpoint("after_receipt", update_id)
-        if not appended:
+        if receipt is Receipt.RATE_LIMITED:
+            log.info(
+                "refused %s update_id=%s learner=%s", Refusal.RATE_LIMITED, update_id, learner_key
+            )
+            return
+        if receipt is Receipt.DUPLICATE:
             log.info("dropped duplicate update_id=%s learner=%s", update_id, learner_key)
             return
         log.info("received update_id=%s learner=%s", update_id, learner_key)
         self._start_typing(message.chat.id)
         self.notify(learner_key)
 
-    async def _record(self, message: Message, update_id: int) -> tuple[str, bool] | None:
+    async def _record(self, message: Message, update_id: int) -> tuple[str, Receipt] | None:
         """Write the update to the inbox. Returns None when it is ignored."""
         receipt_fault(update_id)
         if message.from_user is None or message.text is None:

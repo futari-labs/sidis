@@ -77,7 +77,7 @@ async def test_check_violation_on_turn_text_logs_type_and_sqlstate_only(
     caplog: pytest.LogCaptureFixture,
     filtered: bool,
 ) -> None:
-    inbox = Inbox(redis_client, REDIS_PREFIX)
+    inbox = Inbox(redis_client, REDIS_PREFIX, 10)
     learner_key = harness.learner.learner_key
 
     async def run_turn(key: str, entry: InboxEntry) -> None:

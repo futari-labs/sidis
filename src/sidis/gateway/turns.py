@@ -1,18 +1,23 @@
 import logging
+from datetime import UTC, datetime
 
 from langgraph.pregel import Pregel
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from sidis.crashpoints import crashpoint
+from sidis.gateway.consent import has_active_consent
 from sidis.gateway.inbox import Inbox, InboxEntry
-from sidis.gateway.recovery import Complete, Resume, ThreadView, recover
+from sidis.gateway.recovery import Complete, Resume, Start, ThreadView, recover
+from sidis.gateway.whitelist import Refusal
 
 log = logging.getLogger(__name__)
 
 
 class TurnRunner:
-    def __init__(self, graph: Pregel, inbox: Inbox) -> None:
+    def __init__(self, graph: Pregel, inbox: Inbox, sessions: async_sessionmaker) -> None:
         self._graph = graph
         self._inbox = inbox
+        self._sessions = sessions
 
     async def run(self, learner_key: str, entry: InboxEntry, origin: str = "worker") -> None:
         config = {"configurable": {"thread_id": learner_key}}
@@ -24,6 +29,18 @@ class TurnRunner:
             entry.update_id,
             origin,
         )
+        if isinstance(decision, Start) and not await has_active_consent(
+            self._sessions, learner_key, datetime.now(UTC)
+        ):
+            # Consent was withdrawn after this entry was queued. A turn already running finishes.
+            log.info(
+                "refused %s learner=%s update_id=%s",
+                Refusal.NO_CONSENT,
+                learner_key,
+                entry.update_id,
+            )
+            await self._inbox.ack(learner_key, entry.update_id)
+            return
         if not isinstance(decision, Complete):
             graph_input = (
                 None

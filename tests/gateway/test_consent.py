@@ -1,15 +1,14 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
-import redis.asyncio as aioredis
 from sqlalchemy import delete, update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from sidis.admin.enrol import Enrolment, enrol_synthetic, revoke_identity
 from sidis.db.models import ConsentRecord, ConsentType
+from sidis.gateway import handlers
 from sidis.gateway.consent import has_active_consent
-from sidis.gateway.ratelimit import RateLimiter
-from tests.conftest import REDIS_PREFIX
+from sidis.gateway.inbox import Inbox, InboxEntry, Receipt
 from tests.gateway.test_gateway import RATE_LIMIT, Rig, rig  # noqa: F401
 
 
@@ -147,9 +146,29 @@ async def test_only_a_learner_consent_counts(sessions: async_sessionmaker) -> No
     assert not await has_active_consent(sessions, learner.learner_key, datetime.now(UTC))
 
 
-async def test_rate_limit_keys_carry_the_prefix_and_expire(redis_client: aioredis.Redis) -> None:
-    limiter = RateLimiter(redis_client, REDIS_PREFIX, 2)
-    assert [await limiter.allow("syn_x") for _ in range(3)] == [True, True, False]
-    keys = [key async for key in redis_client.scan_iter(f"{REDIS_PREFIX}rate:*")]
-    assert keys == [f"{REDIS_PREFIX}rate:syn_x"]
-    assert 0 < await redis_client.ttl(keys[0]) <= 60
+async def test_redis_error_during_receipt_does_not_use_up_rate_budget(
+    rig: Rig,  # noqa: F811
+    sessions: async_sessionmaker,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    learner = await enrol_synthetic(sessions)
+    real_receive = Inbox.receive
+    failed: list[int] = []
+
+    async def flaky_receive(self: Inbox, learner_key: str, entry: InboxEntry) -> Receipt:
+        if not failed:
+            failed.append(entry.update_id)
+            raise ConnectionError("redis went away")
+        return await real_receive(self, learner_key, entry)
+
+    def fake_exit(code: int) -> None:
+        raise SystemExit(code)
+
+    monkeypatch.setattr(Inbox, "receive", flaky_receive)
+    monkeypatch.setattr(handlers.os, "_exit", fake_exit)
+    with pytest.raises(SystemExit):
+        await rig.feed(1, learner.telegram_user_id)
+    for update_id in range(1, RATE_LIMIT + 2):
+        await rig.feed(update_id, learner.telegram_user_id)
+    entries = await rig.inbox.entries(learner.learner_key)
+    assert [e.update_id for e in entries] == list(range(1, RATE_LIMIT + 1))
