@@ -1,0 +1,81 @@
+# Operating sidis on the Mac mini
+
+How to prepare the machine, deploy an update, and check that the bot is healthy. Nothing here runs by itself. The operator runs each command by hand.
+
+## Before you start
+
+- Check the repo out outside `~/Documents`, `~/Desktop` and `~/Downloads`, for example `~/sidis`. macOS blocks launchd jobs from reading those folders, and the bot then hangs at startup with an empty log.
+- Install [Homebrew](https://brew.sh) and [uv](https://docs.astral.sh/uv/).
+- The bot uses long polling. Open no inbound ports. Redis and Postgres listen on localhost only.
+
+## Set up a fresh Mac
+
+```
+scripts/setup.sh
+```
+
+The script is safe to rerun. Each step prints `ok` or `changed`, and the last line says `no changes` when nothing changed. It does this, in order:
+
+1. Installs `postgresql@17`, `pgvector` and `redis` with Homebrew.
+2. Renders `ops/redis/sidis.conf` to the Homebrew Redis config (`$(brew --prefix)/etc/redis.conf`) and keeps the stock file once as `redis.conf.stock`. It creates the data directory with mode `0700`. It restarts Redis when the config changed.
+3. Starts Redis and `postgresql@17` with `brew services`.
+4. Creates the database `sidis` (override with `SIDIS_DB_NAME`).
+5. Runs `uv sync --locked` and `alembic upgrade head`. The first migration creates the `identity`, `raw` and `langgraph` schemas.
+6. Creates `.env` from `.env.example` with a generated `LOG_PEPPER`, mode `0600`, if `.env` does not exist. It never prints `.env` values.
+7. Installs the launchd plist at `~/Library/LaunchAgents/dev.sidis.plist`. It does not load it.
+
+After the first run, edit `.env` and set `TELEGRAM_BOT_TOKEN`. Secrets live only in `.env` on this machine. Never commit it.
+
+### Redis persistence
+
+`ops/redis/sidis.conf` sets `appendonly yes`, `appendfsync everysec`, `bind 127.0.0.1`, `protected-mode yes`, `auto-aof-rewrite-percentage 100` and `auto-aof-rewrite-min-size 16mb`. The inbox holds message text, so a Redis restart must not lose it. The cost is that message text sits in the append-only file at rest until Redis compacts the file. The data directory is `0700` for that reason. Power loss can still lose up to about one second of receipts.
+
+Check it:
+
+```
+redis-cli CONFIG GET appendonly      # yes
+redis-cli CONFIG GET appendfsync     # everysec
+redis-cli CONFIG GET bind            # 127.0.0.1
+stat -f %Lp "$(brew --prefix)/var/db/redis"   # 700
+```
+
+### Known gap: pgvector
+
+`setup.sh` installs `pgvector` but does not run `CREATE EXTENSION vector`. The package is not visible to the local `postgresql@17`, and no migration uses it yet. PR 17 must fix the install and create the extension.
+
+## Deploy an update
+
+```
+scripts/deploy.sh
+```
+
+It runs `git pull --ff-only`, `uv sync --locked`, `alembic upgrade head`, then `launchctl kickstart -k gui/<uid>/dev.sidis`. On the first deploy the job is not loaded yet, so it runs `launchctl bootstrap` instead.
+
+## Check and recover
+
+```
+launchctl print gui/$(id -u)/dev.sidis | head -20
+tail -f logs/dev.sidis.log
+```
+
+The plist sets `RunAtLoad` and `KeepAlive`. If the bot dies, launchd starts it again after the 5 second `ThrottleInterval`. The restarted bot asks Telegram for every unconfirmed update, and the inbox and the commit receipts keep each turn from being answered twice.
+
+To stop the bot: `launchctl bootout gui/$(id -u)/dev.sidis`.
+
+## Private targets, for testing
+
+`setup.sh` reads these overrides. The defaults are the real Homebrew paths.
+
+| Variable | Default |
+| --- | --- |
+| `SIDIS_BREW_PREFIX` | `brew --prefix` |
+| `SIDIS_REDIS_CONF` | `$prefix/etc/redis.conf` |
+| `SIDIS_REDIS_DIR` | `$prefix/var/db/redis` |
+| `SIDIS_REDIS_PORT` | `6379` |
+| `SIDIS_DB_NAME` | `sidis` |
+| `SIDIS_ENV_FILE` | `<repo>/.env` |
+| `SIDIS_LAUNCHD_DIR` | `~/Library/LaunchAgents` |
+| `SIDIS_LAUNCHD_LABEL` | `dev.sidis` |
+| `SIDIS_SKIP_BREW=1` | install packages and manage services |
+
+`scripts/render_plist.sh LABEL OUT [KEY=VALUE ...]` renders the plist template with extra environment variables. Use it to point a test label at the fake Telegram server.
