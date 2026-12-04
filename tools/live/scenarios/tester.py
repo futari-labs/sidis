@@ -16,7 +16,7 @@ SETTLE_SECONDS = 1.5
 def enrol_testers(env: LiveEnv, listed: str) -> subprocess.CompletedProcess[str]:
     """Run the console script with the IDs in the environment only, never on the command line."""
     child_env = {
-        "PATH": os.environ["PATH"],
+        **os.environ,
         "TELEGRAM_BOT_TOKEN": "123456:TEST",
         "DATABASE_URL": env.database_url,
         "LOG_PEPPER": "live-pepper",

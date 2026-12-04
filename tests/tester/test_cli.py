@@ -22,7 +22,7 @@ Run = Callable[..., subprocess.CompletedProcess[str]]
 def run(database_url: str, tmp_path: Path) -> Run:
     def invoke(*argv: str, listed: str = "") -> subprocess.CompletedProcess[str]:
         env = {
-            "PATH": os.environ["PATH"],
+            **os.environ,
             "DATABASE_URL": database_url,
             "TELEGRAM_BOT_TOKEN": "123456:TEST",
             "LOG_PEPPER": "pepper",
@@ -119,7 +119,7 @@ def run_unprotected(database_url: str, tmp_path: Path) -> subprocess.CompletedPr
     with colliding_insert_trigger():
         return subprocess.run(
             [sys.executable, "-c", code],
-            env={"PATH": os.environ["PATH"], "DATABASE_URL": database_url},
+            env={**os.environ, "DATABASE_URL": database_url},
             cwd=tmp_path,
             capture_output=True,
             text=True,
