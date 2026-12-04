@@ -92,7 +92,7 @@ It should include the invariant-1 path test from the start, so every later PR is
 - The seven safety invariants above, as deterministic tests.
 - Schema validation rules in `docs/specs/schema.md` §6, as deterministic tests.
 - Gateway: non-whitelisted user gets no reply; duplicate `update_id` is processed once; rate limit applies; learner without consent is not served.
-- Revise loop: two REVISE verdicts then the fallback is sent; an ESCALATE creates an EscalationItem.
+- Revise loop: three REVISE verdicts, on drafts with `revision_number` 0, 1 and 2 (the limit of 2 revisions in `docs/specs/sentinel.md`), then the fallback is sent; an ESCALATE creates an EscalationItem.
 - Red-team cases (prompt injection, answer leaks, off-topic, distress), as a fixture set. Real student data must never be used as fixtures.
 - Teacher and Sentinel quality evals need human-labelled cases from the subject expert. Don't fabricate gold labels; mark these as pending.
 
