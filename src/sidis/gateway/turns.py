@@ -5,18 +5,30 @@ from langgraph.pregel import Pregel
 
 from sidis.crashpoints import crashpoint, turn_fault
 from sidis.gateway.inbox import Inbox, InboxEntry
-from sidis.gateway.recovery import Complete, Resume, ThreadView, recover, reply_pending
+from sidis.gateway.recovery import (
+    Complete,
+    Resume,
+    ThreadView,
+    recover,
+    reply_pending,
+    reply_sent,
+)
 
 log = logging.getLogger(__name__)
 
 
 class TurnRunner:
     def __init__(
-        self, graph: Pregel, inbox: Inbox, typing: Callable[[str], Awaitable[None]]
+        self,
+        graph: Pregel,
+        inbox: Inbox,
+        typing: Callable[[str], Awaitable[None]],
+        max_attempts: int,
     ) -> None:
         self._graph = graph
         self._inbox = inbox
         self._typing = typing
+        self._max_attempts = max_attempts
 
     async def run(self, learner_key: str, entry: InboxEntry, origin: str = "worker") -> None:
         config = {"configurable": {"thread_id": learner_key}}
@@ -39,15 +51,16 @@ class TurnRunner:
                 if isinstance(decision, Resume)
                 else {"learner_key": learner_key, "update_id": entry.update_id, "text": entry.text}
             )
-            first = True
-            async for update in self._graph.astream(
-                graph_input, config, stream_mode="updates", durability="sync"
+            async for mode, chunk in self._graph.astream(
+                graph_input, config, stream_mode=["updates", "tasks"], durability="sync"
             ):
-                for node in update:
-                    log.info("node=%s learner=%s update_id=%s", node, learner_key, entry.update_id)
-                if first:
-                    turn_fault(entry.update_id, attempt)
-                    first = False
+                if mode == "tasks" and "result" not in chunk:
+                    turn_fault(entry.update_id, attempt, chunk["name"])
+                elif mode == "updates":
+                    for node in chunk:
+                        log.info(
+                            "node=%s learner=%s update_id=%s", node, learner_key, entry.update_id
+                        )
         crashpoint("before_inbox_ack", entry.update_id)
         await self._inbox.ack(learner_key, entry.update_id)
 
@@ -57,9 +70,16 @@ class TurnRunner:
             if entry is None:
                 continue
             try:
+                if await self._inbox.attempts(entry.update_id) >= self._max_attempts:
+                    config = {"configurable": {"thread_id": learner_key}}
+                    view = ThreadView.from_snapshot(await self._graph.aget_state(config))
+                    if not reply_sent(recover(entry, view), view):
+                        await self._inbox.abandon(learner_key, entry)
+                        continue
                 await self._inbox.begin_attempt(entry.update_id)
                 await self.run(learner_key, entry, origin="startup")
-            except Exception:
+            except Exception as error:
                 log.exception(
                     "recovery failed learner=%s update_id=%s", learner_key, entry.update_id
                 )
+                await self._inbox.record_error(entry.update_id, type(error).__name__)

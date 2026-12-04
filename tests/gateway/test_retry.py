@@ -40,7 +40,7 @@ class Turns:
     async def __call__(self, learner_key: str, item: InboxEntry) -> None:
         self.calls.append(item.update_id)
         if self.calls.count(item.update_id) <= self.failures:
-            raise RuntimeError(SECRET_TEXT)
+            raise RuntimeError("injected failure")
         await self.inbox.ack(learner_key, item.update_id)
 
 
@@ -77,7 +77,8 @@ async def test_retry_policy_table(
         assert lines[0] == (
             "turn abandoned learner=syn_a update_id=1 attempts=4 error=RuntimeError"
         )
-    assert SECRET_TEXT not in "\n".join(r.getMessage() for r in caplog.records)
+    formatted = "\n".join(logging.Formatter().format(r) for r in caplog.records)
+    assert SECRET_TEXT not in formatted
     assert await inbox.attempts(1) == 0
 
 
@@ -205,17 +206,25 @@ def test_reply_pending_table(
 
 
 @pytest.mark.parametrize(
-    ("spec", "update_id", "attempt", "raises"),
+    ("spec", "update_id", "attempt", "node", "raises"),
     [
-        (None, 1, 1, False),
-        ("1:2", 1, 1, True),
-        ("1:2", 1, 2, True),
-        ("1:2", 1, 3, False),
-        ("1:2", 2, 1, False),
+        (None, 1, 1, "teacher", False),
+        ("1:2", 1, 1, "teacher", True),
+        ("1:2", 1, 2, "teacher", True),
+        ("1:2", 1, 3, "teacher", False),
+        ("1:2", 2, 1, "teacher", False),
+        ("1:2", 1, 1, "sentinel", False),
+        ("1:2:sentinel", 1, 1, "sentinel", True),
+        ("1:2:sentinel", 1, 1, "teacher", False),
     ],
 )
 def test_turn_fault_hook(
-    monkeypatch: pytest.MonkeyPatch, spec: str | None, update_id: int, attempt: int, raises: bool
+    monkeypatch: pytest.MonkeyPatch,
+    spec: str | None,
+    update_id: int,
+    attempt: int,
+    node: str,
+    raises: bool,
 ) -> None:
     if spec is None:
         monkeypatch.delenv(FAIL_TURN_ENV_VAR, raising=False)
@@ -223,9 +232,9 @@ def test_turn_fault_hook(
         monkeypatch.setenv(FAIL_TURN_ENV_VAR, spec)
     if raises:
         with pytest.raises(RuntimeError):
-            turn_fault(update_id, attempt)
+            turn_fault(update_id, attempt, node)
     else:
-        turn_fault(update_id, attempt)
+        turn_fault(update_id, attempt, node)
 
 
 async def test_startup_recovery_types_before_an_unsent_reply_only(
@@ -239,7 +248,7 @@ async def test_startup_recovery_types_before_an_unsent_reply_only(
     async def typing(key: str) -> None:
         typed.append(key)
 
-    runner = TurnRunner(harness.graph, inbox, typing)
+    runner = TurnRunner(harness.graph, inbox, typing, 4)
     await inbox.receive(learner_key, entry(1))
     await runner.run(learner_key, entry(1), origin="worker")
     assert typed == []
@@ -250,3 +259,125 @@ async def test_startup_recovery_types_before_an_unsent_reply_only(
     await harness.run_turn(3, "three")
     await runner.run(learner_key, entry(3), origin="startup")
     assert typed == [learner_key]
+
+
+async def test_persistent_fault_fails_at_the_same_node_on_every_attempt(
+    harness: Harness,  # noqa: F811
+    redis_client: aioredis.Redis,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(FAIL_TURN_ENV_VAR, "1:99")
+    inbox = Inbox(redis_client, REDIS_PREFIX)
+    learner_key = harness.learner.learner_key
+    runner = TurnRunner(harness.graph, inbox, _no_typing, 4)
+    await inbox.receive(learner_key, entry(1))
+    config = {"configurable": {"thread_id": learner_key}}
+    for attempt in range(1, 6):
+        await inbox.begin_attempt(1)
+        with pytest.raises(RuntimeError, match="injected turn fault"):
+            await runner.run(learner_key, entry(1))
+        snapshot = await harness.graph.aget_state(config)
+        assert snapshot.next == ("teacher",), attempt
+    assert harness.delivered == []
+
+
+async def _no_typing(_: str) -> None:
+    return None
+
+
+async def _stop_before_commit(harness: Harness, learner_key: str, update_id: int) -> None:  # noqa: F811
+    config = {"configurable": {"thread_id": learner_key}}
+    state = {"learner_key": learner_key, "update_id": update_id, "text": "hi"}
+    async for _ in harness.graph.astream(
+        state, config, stream_mode="updates", durability="sync", interrupt_after=["send"]
+    ):
+        pass
+    assert (await harness.graph.aget_state(config)).next == ("commit",)
+
+
+async def test_recover_all_abandons_an_exhausted_turn_without_running_it(
+    harness: Harness,  # noqa: F811
+    redis_client: aioredis.Redis,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    inbox = Inbox(redis_client, REDIS_PREFIX)
+    learner_key = harness.learner.learner_key
+    runner = TurnRunner(harness.graph, inbox, _no_typing, 4)
+    await inbox.receive(learner_key, entry(1))
+    for _ in range(4):
+        await inbox.begin_attempt(1)
+    await inbox.record_error(1, "RuntimeError")
+    caplog.set_level(logging.INFO)
+    for _ in range(3):
+        await runner.recover_all()
+    abandons = [r.getMessage() for r in caplog.records if "turn abandoned" in r.getMessage()]
+    assert abandons == [
+        f"turn abandoned learner={learner_key} update_id=1 attempts=4 error=RuntimeError"
+    ]
+    assert not any("node=" in r.getMessage() for r in caplog.records)
+    assert harness.delivered == []
+    assert await inbox.learners() == []
+
+
+async def test_recover_all_counts_up_to_the_cap_then_abandons(
+    harness: Harness,  # noqa: F811
+    redis_client: aioredis.Redis,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(FAIL_TURN_ENV_VAR, "1:99")
+    inbox = Inbox(redis_client, REDIS_PREFIX)
+    learner_key = harness.learner.learner_key
+    runner = TurnRunner(harness.graph, inbox, _no_typing, 4)
+    await inbox.receive(learner_key, entry(1))
+    for _ in range(6):
+        await runner.recover_all()
+    assert await inbox.learners() == []
+    assert await inbox.attempts(1) == 0
+
+
+async def test_recover_all_still_commits_a_delivered_reply_at_the_cap(
+    harness: Harness,  # noqa: F811
+    redis_client: aioredis.Redis,
+) -> None:
+    inbox = Inbox(redis_client, REDIS_PREFIX)
+    learner_key = harness.learner.learner_key
+    runner = TurnRunner(harness.graph, inbox, _no_typing, 4)
+    await inbox.receive(learner_key, entry(1))
+    await _stop_before_commit(harness, learner_key, 1)
+    for _ in range(4):
+        await inbox.begin_attempt(1)
+    delivered = len(harness.delivered)
+    await runner.recover_all()
+    assert await inbox.learners() == []
+    assert len(harness.delivered) == delivered == 1
+    config = {"configurable": {"thread_id": learner_key}}
+    assert (await harness.graph.aget_state(config)).next == ()
+
+
+async def test_waiting_for_a_slot_does_not_use_an_attempt(redis_client: aioredis.Redis) -> None:
+    inbox = Inbox(redis_client, REDIS_PREFIX)
+    release = asyncio.Event()
+    started = asyncio.Event()
+
+    async def holder(learner_key: str, item: InboxEntry) -> None:
+        started.set()
+        await release.wait()
+        await inbox.ack(learner_key, item.update_id)
+
+    async def quick(learner_key: str, item: InboxEntry) -> None:
+        await inbox.ack(learner_key, item.update_id)
+
+    slow = Workers(inbox, holder, 1, FAST)
+    await inbox.receive("syn_a", entry(1))
+    await inbox.receive("syn_b", entry(2))
+    try:
+        slow.notify("syn_a")
+        await started.wait()
+        slow._run_turn = quick
+        slow.notify("syn_b")
+        await REAL_SLEEP(0.1)
+        assert await inbox.attempts(2) == 0
+        release.set()
+        await until(lambda: inbox_empty(inbox))
+    finally:
+        await slow.close()

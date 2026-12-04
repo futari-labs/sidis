@@ -25,3 +25,29 @@ def test_secrets_do_not_leak_in_repr(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123456:TEST")
     monkeypatch.setenv("LOG_PEPPER", "pepper")
     assert "123456:TEST" not in repr(Settings(_env_file=None))
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("TURN_RETRY_BACKOFF_SECONDS", "[]"),
+        ("TURN_RETRY_BACKOFF_SECONDS", "[1.0, -1.0]"),
+        ("WORKER_ERROR_BACKOFF_SECONDS", "0"),
+        ("WORKER_ERROR_BACKOFF_SECONDS", "-1"),
+    ],
+)
+def test_retry_settings_reject_unusable_values(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123456:TEST")
+    monkeypatch.setenv("LOG_PEPPER", "pepper")
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
+
+
+def test_retry_settings_accept_zero_delays(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123456:TEST")
+    monkeypatch.setenv("LOG_PEPPER", "pepper")
+    monkeypatch.setenv("TURN_RETRY_BACKOFF_SECONDS", "[0, 0]")
+    assert Settings(_env_file=None).turn_retry_backoff_seconds == [0, 0]

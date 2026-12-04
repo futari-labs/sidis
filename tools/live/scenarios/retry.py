@@ -4,7 +4,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from sidis.crashpoints import FAIL_TURN_ENV_VAR
-from tools.live.checks import row_count, telegram_id_leaks
+from tools.live.checks import node_runs, row_count, telegram_id_leaks
 from tools.live.env import REDIS_URL, Check, LiveEnv, live_env
 from tools.live.registry import scenario
 
@@ -13,6 +13,7 @@ CRASH_EXIT = 137
 ABANDON_LINE = "turn abandoned"
 FAILED_LINE = "turn failed learner="
 FAIL_FOREVER = 99
+MAX_ATTEMPTS = 4
 RETRY_GAP_SECONDS = 3.0
 TEXT_ONE = "retry probe one about laminar flow"
 TEXT_TWO = "retry probe two about turbulence"
@@ -161,6 +162,12 @@ async def persistent_run() -> list[Check]:
                 in env.log_text(),
             ),
             Check(
+                "persistent: every attempt failed at teacher, so u1 never reached send",
+                node_runs(env.log_text(), a.learner_key).get(1, []) == ["input_guard", "load_state"]
+                and f"node=send learner={a.learner_key} update_id=1" not in env.log_text(),
+                str(node_runs(env.log_text(), a.learner_key).get(1)),
+            ),
+            Check(
                 "persistent: A receives exactly one sendMessage, and it answers u2",
                 len(sends) == 1 and sends[0].t > env.fake.handed_at[2],
                 str(len(sends)),
@@ -209,9 +216,102 @@ async def crash_mid_retry_run() -> list[Check]:
                 attempts == [1, 2, 3, 4] and env.log_text().count(ABANDON_LINE) == 1,
                 str(attempts),
             ),
+            Check(
+                "crash mid-retry: the abandon line names the exception type",
+                f"{ABANDON_LINE} learner={a.learner_key} update_id=1 attempts=4 error=RuntimeError"
+                in env.log_text(),
+            ),
             Check("crash mid-retry: no reply to u1", not sends, str(len(sends))),
             Check(
                 "crash mid-retry: A's inbox is empty", await inbox_length(env, a.learner_key) == 0
+            ),
+            *env.unexpected_crashes(),
+        ]
+
+
+async def crash_loop_run() -> list[Check]:
+    async with live_env("crash_loop") as env:
+        a = await env.enrol("A")
+        env.fake.inject(a.telegram_user_id, TEXT_ONE, 1)
+        codes = []
+        for _ in range(4):
+            bot = env.start_bot(crash_at="mid_graph:1")
+            codes.append(await bot.wait_exit(30))
+        polls_before = len(env.fake.calls_to("getUpdates"))
+        env.start_bot(crash_at="mid_graph:1")
+        await wait_log(env, ABANDON_LINE)
+        await env.fake.wait_until(lambda: len(env.fake.calls_to("getUpdates")) > polls_before, 15)
+        env.fake.inject(a.telegram_user_id, TEXT_TWO, 2)
+        await env.fake.wait_until(lambda: env.fake.sent_to(a.telegram_user_id), 20)
+        await asyncio.sleep(SETTLE_SECONDS)
+        sends = env.fake.sent_to(a.telegram_user_id)
+        return [
+            Check(
+                "crash loop: the first four processes died at mid_graph",
+                codes == [CRASH_EXIT] * 4,
+                str(codes),
+            ),
+            Check(
+                "crash loop: u1 is abandoned after 4 attempts in total, once",
+                attempts_logged(env, 1) == [1, 2, 3, 4]
+                and env.log_text().count(ABANDON_LINE) == 1
+                and f"{ABANDON_LINE} learner={a.learner_key} update_id=1 attempts=4 error="
+                in env.log_text(),
+                str(attempts_logged(env, 1)),
+            ),
+            Check(
+                "crash loop: the fifth process polls",
+                len(env.fake.calls_to("getUpdates")) > polls_before,
+            ),
+            Check(
+                "crash loop: A's only reply answers u2",
+                len(sends) == 1 and sends[0].t > env.fake.handed_at[2],
+                str(len(sends)),
+            ),
+            Check("crash loop: A's inbox is empty", await inbox_length(env, a.learner_key) == 0),
+            Check(
+                "crash loop: one LEARNER and one TEACHER turn row, for u2",
+                row_count(env, "learner_turns", a.learner_key) == 1
+                and row_count(env, "teacher_turns", a.learner_key) == 1,
+            ),
+            *env.unexpected_crashes(),
+        ]
+
+
+async def commit_at_cap_run() -> list[Check]:
+    async with live_env("commit_at_cap") as env:
+        a = await env.enrol("A")
+        await env.redis.set(f"{env.redis_prefix}attempts:1", MAX_ATTEMPTS - 1, ex=3600)
+        env.fake.inject(a.telegram_user_id, TEXT_ONE, 1)
+        first = env.start_bot(crash_at="after_send:1")
+        code = await first.wait_exit(30)
+        rows_after_crash = row_count(env, "learner_turns", a.learner_key)
+        env.start_bot()
+        await wait_log(env, "node=commit", within=15)
+        await asyncio.sleep(SETTLE_SECONDS)
+        sends = env.fake.sent_to(a.telegram_user_id)
+        return [
+            Check(
+                "commit at cap: the first process died after send", code == CRASH_EXIT, str(code)
+            ),
+            Check(
+                "commit at cap: the crash left no rows, the reply was already out",
+                rows_after_crash == 0 and len(sends) == 1,
+                str(rows_after_crash),
+            ),
+            Check(
+                "commit at cap: recovery ran commit once at the maximum count",
+                attempts_logged(env, 1)[:1] == [MAX_ATTEMPTS]
+                and env.log_text().count("node=commit") == 1
+                and ABANDON_LINE not in env.log_text(),
+                str(attempts_logged(env, 1)),
+            ),
+            Check(
+                "commit at cap: the rows exist once and no second reply went out",
+                row_count(env, "learner_turns", a.learner_key) == 1
+                and row_count(env, "teacher_turns", a.learner_key) == 1
+                and len(sends) == 1,
+                str(len(sends)),
             ),
             *env.unexpected_crashes(),
         ]
@@ -288,6 +388,8 @@ async def retry() -> list[Check]:
         transient_run,
         persistent_run,
         crash_mid_retry_run,
+        crash_loop_run,
+        commit_at_cap_run,
         redis_error_run,
         typing_on_recovery_run,
     ):

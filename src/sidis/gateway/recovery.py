@@ -50,11 +50,14 @@ def recover(head: InboxEntry, state: ThreadView | None) -> Decision:
     return Resume() if state.next else Complete()
 
 
+def reply_sent(decision: Decision, state: ThreadView | None) -> bool:
+    """True when the reply went out and only `commit` is left to run."""
+    return isinstance(decision, Resume) and state is not None and state.next == ("commit",)
+
+
 def reply_pending(decision: Decision, state: ThreadView | None) -> bool:
     """True when the turn has not yet sent its reply, so the learner is still waiting."""
-    if isinstance(decision, Complete):
-        return False
-    return not (isinstance(decision, Resume) and state is not None and state.next == ("commit",))
+    return not isinstance(decision, Complete) and not reply_sent(decision, state)
 
 
 def make_typing(bot: Bot, sessions: async_sessionmaker) -> Callable[[str], Awaitable[None]]:

@@ -1,9 +1,12 @@
 import json
+import logging
 from dataclasses import asdict, dataclass
 
 import redis.asyncio as aioredis
 
 SEEN_TTL_SECONDS = 24 * 3600
+
+log = logging.getLogger(__name__)
 
 RECEIVE_SCRIPT = """
 if redis.call('SET', KEYS[1], '1', 'NX', 'EX', ARGV[1]) then
@@ -23,7 +26,7 @@ end
 if redis.call('LLEN', KEYS[1]) == 0 then
   redis.call('SREM', KEYS[2], ARGV[1])
 end
-redis.call('DEL', KEYS[3])
+redis.call('DEL', KEYS[3], KEYS[4])
 return 1
 """
 
@@ -50,6 +53,9 @@ class Inbox:
 
     def _attempts_key(self, update_id: int) -> str:
         return f"{self._prefix}attempts:{update_id}"
+
+    def _error_key(self, update_id: int) -> str:
+        return f"{self._prefix}attempt_error:{update_id}"
 
     @property
     def _learners_key(self) -> str:
@@ -80,6 +86,7 @@ class Inbox:
                 self._inbox_key(learner_key),
                 self._learners_key,
                 self._attempts_key(update_id),
+                self._error_key(update_id),
             ],
             args=[learner_key, update_id],
         )
@@ -90,6 +97,21 @@ class Inbox:
             pipe.expire(self._attempts_key(update_id), SEEN_TTL_SECONDS)
             count, _ = await pipe.execute()
         return int(count)
+
+    async def record_error(self, update_id: int, error_type: str) -> None:
+        await self._client.set(self._error_key(update_id), error_type, ex=SEEN_TTL_SECONDS)
+
+    async def abandon(self, learner_key: str, entry: InboxEntry) -> None:
+        attempts = await self.attempts(entry.update_id)
+        error_type = await self._client.get(self._error_key(entry.update_id)) or "unknown"
+        log.error(
+            "turn abandoned learner=%s update_id=%s attempts=%s error=%s",
+            learner_key,
+            entry.update_id,
+            attempts,
+            error_type,
+        )
+        await self.ack(learner_key, entry.update_id)
 
     async def attempts(self, update_id: int) -> int:
         return int(await self._client.get(self._attempts_key(update_id)) or 0)

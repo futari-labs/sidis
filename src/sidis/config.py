@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from pydantic import SecretStr
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -19,6 +19,20 @@ class Settings(BaseSettings):
     polling_timeout: int = 10
     turn_retry_backoff_seconds: list[float] = [1.0, 2.0, 4.0]
     worker_error_backoff_seconds: float = 1.0
+
+    @field_validator("turn_retry_backoff_seconds")
+    @classmethod
+    def _backoff_has_retries(cls, value: list[float]) -> list[float]:
+        if not value or any(delay < 0 for delay in value):
+            raise ValueError("turn_retry_backoff_seconds needs at least one non-negative delay")
+        return value
+
+    @field_validator("worker_error_backoff_seconds")
+    @classmethod
+    def _error_backoff_positive(cls, value: float) -> float:
+        if value <= 0:
+            raise ValueError("worker_error_backoff_seconds must be greater than 0")
+        return value
 
     test_gateway_handle_as_tasks: bool = False
     test_gateway_handler_delay: float = 0.0

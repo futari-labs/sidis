@@ -58,31 +58,19 @@ class Workers:
     async def _attempt(self, learner_key: str, entry: InboxEntry) -> None:
         attempts = await self._inbox.attempts(entry.update_id)
         if attempts >= self._max_attempts:
-            await self._abandon(learner_key, entry, attempts, "unknown")
+            await self._inbox.abandon(learner_key, entry)
             return
         if attempts:
             await asyncio.sleep(self._retry_backoff[attempts - 1])
-        await self._inbox.begin_attempt(entry.update_id)
-        try:
-            async with self._slots:
+        async with self._slots:
+            await self._inbox.begin_attempt(entry.update_id)
+            try:
                 await self._run_turn(learner_key, entry)
-        except Exception as error:
-            log.exception("turn failed learner=%s update_id=%s", learner_key, entry.update_id)
-            attempts = await self._inbox.attempts(entry.update_id)
-            if attempts >= self._max_attempts:
-                await self._abandon(learner_key, entry, attempts, type(error).__name__)
-
-    async def _abandon(
-        self, learner_key: str, entry: InboxEntry, attempts: int, error_type: str
-    ) -> None:
-        log.error(
-            "turn abandoned learner=%s update_id=%s attempts=%s error=%s",
-            learner_key,
-            entry.update_id,
-            attempts,
-            error_type,
-        )
-        await self._inbox.ack(learner_key, entry.update_id)
+            except Exception as error:
+                log.exception("turn failed learner=%s update_id=%s", learner_key, entry.update_id)
+                await self._inbox.record_error(entry.update_id, type(error).__name__)
+                if await self._inbox.attempts(entry.update_id) >= self._max_attempts:
+                    await self._inbox.abandon(learner_key, entry)
 
     async def close(self) -> None:
         for task in self._tasks.values():

@@ -44,13 +44,19 @@ def receipt_fault(update_id: int) -> None:
 
 
 FAIL_TURN_ENV_VAR = "SIDIS_FAIL_TURN_AT"
+DEFAULT_FAIL_NODE = "teacher"
 
 
-def turn_fault(update_id: int, attempt: int) -> None:
-    """Test-only: fail the first <count> attempts of a turn, spec "<update_id>:<count>"."""
+def turn_fault(update_id: int, attempt: int, node: str) -> None:
+    """Test-only: fail a turn as `node` starts, spec "<update_id>:<count>[:<node>]".
+
+    The first <count> attempts fail at the named node (default teacher). Each retry resumes
+    from the checkpoint, so every failed attempt fails at that same node.
+    """
     spec = os.environ.get(FAIL_TURN_ENV_VAR)
     if not spec:
         return
-    target, _, count = spec.partition(":")
-    if update_id == int(target) and attempt <= int(count):
+    target, count, *rest = spec.split(":")
+    fail_node = rest[0] if rest else DEFAULT_FAIL_NODE
+    if update_id == int(target) and attempt <= int(count) and node == fail_node:
         raise RuntimeError("injected turn fault")

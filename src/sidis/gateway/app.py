@@ -39,7 +39,12 @@ async def run(settings: Settings) -> None:
                 ),
                 checkpointer,
             )
-            runner = TurnRunner(graph, inbox, make_typing(bot, sessions))
+            runner = TurnRunner(
+                graph,
+                inbox,
+                make_typing(bot, sessions),
+                1 + len(settings.turn_retry_backoff_seconds),
+            )
             workers = Workers(
                 inbox,
                 runner.run,
