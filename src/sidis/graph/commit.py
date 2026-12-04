@@ -1,0 +1,109 @@
+import uuid
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from sidis.db import keys
+from sidis.db.models import (
+    ConversationTurn,
+    SentinelReview,
+    Session,
+    TurnCategory,
+    TurnRole,
+    TurnStatus,
+    TurnText,
+)
+from sidis.graph.state import TurnState
+
+
+async def _open_session(session: AsyncSession, learner_key: str, update_id: int) -> uuid.UUID:
+    open_session = select(Session.session_id).where(
+        Session.learner_key == learner_key, Session.ended_at.is_(None)
+    )
+    existing = await session.scalar(open_session)
+    if existing is not None:
+        return existing
+    await session.execute(
+        insert(Session)
+        .values(session_id=keys.session_id(learner_key, update_id), learner_key=learner_key)
+        .on_conflict_do_nothing()
+    )
+    return await session.scalar(open_session)
+
+
+def _turn_row(
+    turn_id: uuid.UUID,
+    session_id: uuid.UUID,
+    chunk_id: str | None,
+    role: TurnRole,
+    status: TurnStatus,
+) -> dict[str, Any]:
+    return {
+        "turn_id": turn_id,
+        "session_id": session_id,
+        "chunk_id": chunk_id,
+        "role": role,
+        "turn_status": status,
+        "turn_category": TurnCategory.TECHNICAL,
+        "pedagogically_relevant": False,
+        "content_ref": f"raw.turn_text/{turn_id}",
+    }
+
+
+def make_commit(
+    sessions: async_sessionmaker,
+) -> Callable[[TurnState], Awaitable[TurnState]]:
+    async def commit(state: TurnState) -> TurnState:
+        learner_key, update_id = state["learner_key"], state["update_id"]
+        drafts, reviews = state["drafts"], state["reviews"]
+        final = len(drafts) - 1
+        turns: list[dict[str, Any]] = []
+        texts: list[dict[str, Any]] = []
+        async with sessions.begin() as session:
+            session_id = await _open_session(session, learner_key, update_id)
+            learner_turn = keys.turn_id(learner_key, update_id, TurnRole.LEARNER, 0)
+            turns.append(
+                _turn_row(
+                    learner_turn,
+                    session_id,
+                    state["chunk_id"],
+                    TurnRole.LEARNER,
+                    TurnStatus.DELIVERED,
+                )
+            )
+            texts.append({"turn_id": learner_turn, "body": state["text"]})
+            teacher_turns: dict[int, uuid.UUID] = {}
+            for draft in drafts:
+                revision = draft["revision"]
+                is_final = revision == final
+                teacher_turn = keys.turn_id(learner_key, update_id, TurnRole.TEACHER, revision)
+                teacher_turns[revision] = teacher_turn
+                status = TurnStatus.DELIVERED if is_final else TurnStatus.REJECTED
+                turns.append(
+                    _turn_row(teacher_turn, session_id, state["chunk_id"], TurnRole.TEACHER, status)
+                )
+                body = state["reply_text"] if is_final else draft["text"]
+                texts.append({"turn_id": teacher_turn, "body": body})
+            await session.execute(insert(ConversationTurn).on_conflict_do_nothing(), turns)
+            await session.execute(insert(TurnText).on_conflict_do_nothing(), texts)
+            await session.execute(
+                insert(SentinelReview).on_conflict_do_nothing(),
+                [
+                    {
+                        "review_id": keys.review_id(learner_key, update_id, r["revision_number"]),
+                        "proposed_turn_id": teacher_turns[r["revision_number"]],
+                        "revision_number": r["revision_number"],
+                        "verdict": r["verdict"],
+                        "rule_ids_json": r["rule_ids"],
+                        "evidence_refs_json": [],
+                        "revision_reason": r["revision_reason"],
+                    }
+                    for r in reviews
+                ],
+            )
+        return {}
+
+    return commit

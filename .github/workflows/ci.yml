@@ -1,0 +1,31 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      PGUSER: runner
+      SIDIS_WORKTREE: ci
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Postgres 17, pgvector and Redis
+        run: |
+          sudo apt-get install -y postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-17 postgresql-17-pgvector redis-server
+          sudo pg_createcluster 17 main --port 5433 --start
+          echo "PGPORT=5433" >> "$GITHUB_ENV"
+          sudo systemctl start redis-server
+          sudo -u postgres createuser --superuser --port 5433 runner
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - run: uv run ruff check
+      - run: uv run ruff format --check
+      - run: uv run pytest
