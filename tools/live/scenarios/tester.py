@@ -40,6 +40,13 @@ async def send_and_count(env: LiveEnv, tg_id: int, text: str) -> int:
     return len(env.fake.sent_to(tg_id)) - before
 
 
+def key_of_x(env: LiveEnv) -> str:
+    rows = env.query(
+        "SELECT learner_key FROM identity.identity_map WHERE telegram_user_id = %s", (X,)
+    )
+    return str(rows[0][0])
+
+
 @scenario
 async def tester() -> list[Check]:
     async with live_env("tester") as env:
@@ -85,6 +92,38 @@ async def tester() -> list[Check]:
         )
         checks.append(
             check("tester: X's mapping is still active before enrol-testers", row == [(True,)])
+        )
+
+        env.bots[-1].stop()
+        queued_update = env.fake.inject(X, "queued before the restart")
+        crashed = env.start_bot(
+            crash_at=f"mid_graph:{queued_update}", extra_env={"ADMIN_TELEGRAM_IDS": str(X)}
+        )
+        crash_code = await crashed.wait_exit(20)
+        calls_before_resume = len(env.fake.calls)
+        env.start_bot(extra_env={"ADMIN_TELEGRAM_IDS": ""})
+        await env.fake.wait_until(
+            lambda: f"decision=Resume learner={key_of_x(env)}" in env.log_text(), 15
+        )
+        await asyncio.sleep(SETTLE_SECONDS)
+        resumed_sends = [
+            c for c in env.fake.calls[calls_before_resume:] if c.method == "sendMessage"
+        ]
+        teacher_rows = env.query(
+            "SELECT t.turn_status::text, t.pedagogically_relevant FROM conversation_turn t "
+            "JOIN session s USING (session_id) JOIN identity.identity_map m USING (learner_key) "
+            "WHERE m.telegram_user_id = %s AND t.role = 'TEACHER' ORDER BY t.created_at DESC "
+            "LIMIT 1",
+            (X,),
+        )
+        checks.append(
+            check(
+                "tester: a turn queued for X before a restart is TEACHER UNDELIVERED, not relevant",
+                crash_code is not None
+                and not resumed_sends
+                and teacher_rows == [("UNDELIVERED", False)],
+                str(teacher_rows),
+            )
         )
 
         third = await asyncio.to_thread(enrol_testers, env, "")

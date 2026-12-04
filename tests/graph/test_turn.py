@@ -90,6 +90,7 @@ async def test_commit_twice_leaves_the_same_rows(harness: Harness) -> None:
             {"revision_number": 1, "verdict": "APPROVE", "rule_ids": [], "revision_reason": None},
         ],
         "reply_text": "b",
+        "delivered": True,
     }
     commit = make_commit(harness.sessions)
     await commit(state)

@@ -20,6 +20,7 @@ The three eMKO specs were converted from Word to markdown in December 2026. Word
 ## schema.md
 - **`competence_status` aligned.** CompetenceEvidence used PROVISIONAL / EVALUATED / INSUFFICIENT_EVIDENCE; it now uses NOT_ASSESSED / PROVISIONAL / EVALUATED like LearnerChunkState. An unscoreable attempt is NOT_ASSESSED with a NULL level.
 - **`turn_status`** (DRAFT / DELIVERED / REJECTED) added to ConversationTurn, so rejected drafts never count toward scaffolding exposure.
+- **`turn_status` gains UNDELIVERED** (2026-12-05, operator decision): a teacher reply that passed the output guard but that Telegram never received. Like DRAFT and REJECTED, it never counts toward scaffolding exposure (§6).
 - **`revision_number`** added to SentinelReview.
 - **New tables:** IdentityMap (separate restricted store), ConsentRecord, EscalationItem.
 - New validation rules for the above, and a "Not in this schema" note for LangGraph checkpoint tables and Examiner data.

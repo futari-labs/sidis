@@ -7,6 +7,7 @@ from typing import NoReturn
 
 from aiogram import Bot, Router
 from aiogram.enums import ChatAction
+from aiogram.exceptions import TelegramForbiddenError
 from aiogram.types import Message, Update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -108,15 +109,26 @@ class Gateway:
 
 def make_deliver(
     bot: Bot, sessions: async_sessionmaker, admin_telegram_ids: frozenset[int] = frozenset()
-) -> Callable[[str, str], Awaitable[None]]:
-    async def deliver(learner_key: str, text: str) -> None:
+) -> Callable[[str, str], Awaitable[bool]]:
+    """Returns whether Telegram accepted the reply.
+
+    Only a definitive refusal returns False: no active chat ID, an unlisted tester, or a 403
+    from Telegram. Every other error raises.
+    """
+
+    async def deliver(learner_key: str, text: str) -> bool:
         chat_id = await active_chat_id(sessions, learner_key)
         if chat_id is None:
             log.warning("no active identity for learner=%s, reply not sent", learner_key)
-            return
+            return False
         if not may_serve(learner_key, chat_id, admin_telegram_ids):
             log.warning("learner=%s is not served, reply not sent", learner_key)
-            return
-        await bot.send_message(chat_id, text)
+            return False
+        try:
+            await bot.send_message(chat_id, text)
+        except TelegramForbiddenError:
+            log.warning("telegram refused the reply for learner=%s with 403", learner_key)
+            return False
+        return True
 
     return deliver

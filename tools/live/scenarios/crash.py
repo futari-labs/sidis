@@ -15,8 +15,8 @@ SETTLE_SECONDS = 1.5
 CRASH_EXIT = 137
 
 
-async def no_delivery(learner_key: str, text: str) -> None:
-    return None
+async def no_delivery(learner_key: str, text: str) -> bool:
+    return True
 
 
 async def thread_next(env: LiveEnv, learner_key: str) -> tuple[str, ...]:

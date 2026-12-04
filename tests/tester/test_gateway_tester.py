@@ -86,7 +86,7 @@ async def test_a_reply_to_an_unlisted_tester_is_not_sent(
     await sync_testers(sessions, frozenset({X}))
     key = await active_learner_key(sessions, X)
     assert key is not None
-    await make_deliver(rig.bot, sessions, frozenset())(key, "reply")
+    assert await make_deliver(rig.bot, sessions, frozenset())(key, "reply") is False
     assert rig.fake.sent_messages() == []
-    await make_deliver(rig.bot, sessions, frozenset({X}))(key, "reply")
+    assert await make_deliver(rig.bot, sessions, frozenset({X}))(key, "reply") is True
     assert len(rig.fake.sent_messages()) == 1
