@@ -35,7 +35,7 @@ async def run(settings: Settings) -> None:
             graph = build_graph(
                 GraphDeps(
                     sessions=sessions,
-                    deliver=make_deliver(bot, sessions),
+                    deliver=make_deliver(bot, sessions, settings.admin_telegram_ids),
                     reply_max_chars=settings.reply_max_chars,
                     recursion_limit=settings.recursion_limit,
                 ),
@@ -50,6 +50,7 @@ async def run(settings: Settings) -> None:
                 workers.notify,
                 settings.log_pepper.get_secret_value(),
                 settings.test_gateway_handler_delay,
+                settings.admin_telegram_ids,
             )
             dispatcher = Dispatcher()
             dispatcher.include_router(gateway.router())

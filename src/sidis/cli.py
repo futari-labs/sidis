@@ -3,10 +3,11 @@ import asyncio
 import logging
 
 from sidis import __doc__ as _doc
-from sidis.admin.enrol import enrol_synthetic
-from sidis.config import DatabaseSettings
+from sidis.admin.enrol import enrol_synthetic, sync_testers
+from sidis.config import DatabaseSettings, get_settings
 from sidis.db.engine import make_engine, make_sessions
 from sidis.db.seed import seed_synthetic_chunk
+from sidis.logsafe import install as install_logsafe
 
 
 async def _enrol_synthetic(count: int) -> None:
@@ -16,6 +17,24 @@ async def _enrol_synthetic(count: int) -> None:
         enrolment = await enrol_synthetic(sessions)
         print(f"{enrolment.learner_key} telegram_user_id={enrolment.telegram_user_id}")
     await engine.dispose()
+
+
+async def _enrol_testers() -> None:
+    settings = get_settings()
+    engine = make_engine(settings.database_url)
+    try:
+        result = await sync_testers(make_sessions(engine), settings.admin_telegram_ids)
+    finally:
+        await engine.dispose()
+    for label, keys in (
+        ("created", result.created),
+        ("reactivated", result.reactivated),
+        ("revoked", result.revoked),
+    ):
+        for key in keys:
+            print(f"{label} {key}")
+    if not result.changed:
+        print("no changes")
 
 
 async def _seed_chunk() -> None:
@@ -40,11 +59,15 @@ def main(argv: list[str] | None = None) -> None:
     commands.add_parser("run", help="run the bot (default)")
     enrol = commands.add_parser("enrol-synthetic", help="create synthetic learners")
     enrol.add_argument("--count", type=int, default=1)
+    commands.add_parser("enrol-testers", help="enrol the ADMIN_TELEGRAM_IDS from .env as testers")
     commands.add_parser("seed-chunk", help="create the synthetic learning chunk")
     args = parser.parse_args(argv)
+    install_logsafe()
     if args.command in (None, "run"):
         _run_bot()
     elif args.command == "enrol-synthetic":
         asyncio.run(_enrol_synthetic(args.count))
+    elif args.command == "enrol-testers":
+        asyncio.run(_enrol_testers())
     elif args.command == "seed-chunk":
         asyncio.run(_seed_chunk())

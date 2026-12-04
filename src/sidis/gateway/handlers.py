@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from sidis.crashpoints import crashpoint, receipt_fault
 from sidis.gateway.identity import active_chat_id, active_learner_key, log_id
 from sidis.gateway.inbox import Inbox, InboxEntry
+from sidis.gateway.whitelist import may_serve
 
 log = logging.getLogger(__name__)
 
@@ -28,6 +29,7 @@ class Gateway:
         notify: Callable[[str], None],
         pepper: str,
         handler_delay: float = 0.0,
+        admin_telegram_ids: frozenset[int] = frozenset(),
     ) -> None:
         self.bot = bot
         self.sessions = sessions
@@ -35,6 +37,7 @@ class Gateway:
         self.notify = notify
         self.pepper = pepper
         self.handler_delay = handler_delay
+        self.admin_telegram_ids = admin_telegram_ids
         self._background: set[asyncio.Task[None]] = set()
 
     def router(self) -> Router:
@@ -73,6 +76,10 @@ class Gateway:
             sender = log_id(self.pepper, message.from_user.id)
             log.info("ignored unknown or revoked sender=%s update_id=%s", sender, update_id)
             return None
+        if not may_serve(learner_key, message.from_user.id, self.admin_telegram_ids):
+            sender = log_id(self.pepper, message.from_user.id)
+            log.info("ignored unlisted tester sender=%s update_id=%s", sender, update_id)
+            return None
         entry = InboxEntry(update_id, message.text, datetime.now(UTC).isoformat())
         return learner_key, await self.inbox.receive(learner_key, entry)
 
@@ -99,11 +106,16 @@ class Gateway:
             log.warning("typing indicator failed", exc_info=True)
 
 
-def make_deliver(bot: Bot, sessions: async_sessionmaker) -> Callable[[str, str], Awaitable[None]]:
+def make_deliver(
+    bot: Bot, sessions: async_sessionmaker, admin_telegram_ids: frozenset[int] = frozenset()
+) -> Callable[[str, str], Awaitable[None]]:
     async def deliver(learner_key: str, text: str) -> None:
         chat_id = await active_chat_id(sessions, learner_key)
         if chat_id is None:
             log.warning("no active identity for learner=%s, reply not sent", learner_key)
+            return
+        if not may_serve(learner_key, chat_id, admin_telegram_ids):
+            log.warning("learner=%s is not served, reply not sent", learner_key)
             return
         await bot.send_message(chat_id, text)
 
