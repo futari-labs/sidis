@@ -8,10 +8,11 @@ Inputs: `CLAUDE.md`, `docs/brief.md`, `docs/specs/`, `docs/policy/`, and `.agent
 
 ## What changes
 
-After the 13 buildable PRs land:
+After the 16 buildable PRs land:
 
 - A synthetic learner sends a Telegram message. The bot replies through `input_guard`, `load_state`, a stub `teacher`, a stub `sentinel` with the full revise loop, `output_guard`, `send`, and `commit`.
 - A message is never lost to a process crash after the bot receives it, and a crash after `send` never produces a second reply or a missing database record. One narrow window can produce a duplicate reply. [PR 01](#what-happens-to-a-message-in-flight-during-a-crash) states every case.
+- A turn that fails is retried 3 times with backoff. If it still fails, the bot logs it, stops retrying, and moves on to the learner's next message. A reply that Telegram never received is recorded as UNDELIVERED. A database error is logged as its type and SQLSTATE only, so no row value reaches the log.
 - The operator can enrol their own Telegram account as a tester and message the real bot. Enrolment accepts only the IDs in `ADMIN_TELEGRAM_IDS`.
 - Postgres holds every table in `docs/specs/schema.md`, the §6 validation rules run as deterministic tests, and separate DB roles enforce who may write learner tables and who may read `IdentityMap`.
 - The gateway enforces the whitelist, consent, dedupe, and rate limits. Rule-based input and output guards run against a red-team fixture set.
@@ -23,21 +24,24 @@ After the 13 buildable PRs land:
 | Id | Title | Safety-critical | Operator review before merge | Depends on |
 | --- | --- | --- | --- | --- |
 | 01 | `slice` | yes | yes | none |
-| 02 | `schema` | no | no | 01 |
+| 23 | `logging` | no | no | 01 |
+| 02 | `schema` | no | no | 01, 23 |
 | 03 | `prompts` | no | no | 01 |
 | 04 | `ops` | no | no | 01 |
 | 05 | `redteam` | no | no | 01 |
 | 06 | `llm` | no | no | 01 |
 | 07 | `jobs` | no | no | 01 |
+| 24 | `worker-retry` | no | yes (operator asked) | 01 |
 | 13 | `tester` | no | yes (interaction, real identity) | 01, 02 |
 | 08 | `gateway` | no | yes (interaction) | 01, 02 |
 | 09 | `admin` | no | yes (interaction) | 01, 02, 13 |
-| 10 | `boundaries` | yes | yes | 01, 02 |
+| 25 | `undelivered` | yes | yes | 01, 02 |
+| 10 | `boundaries` | yes | yes | 25, 02 |
 | 11 | `guards` | yes | yes | 10, 02, 03, 05 |
 | 12 | `revise` | yes | yes | 11, 02 |
 | 14 to 22 | blocked PRs | see [Blocked PRs](#blocked-prs) | | |
 
-PR 13 was added after the first draft. It keeps its id so that the other ids stay stable, and it lands before 09.
+PR 13 was added after the first draft. PRs 23, 24, and 25 were added on 2026-12-05 from issues #6 to #12. Each keeps its id so that the other ids stay stable. PR 13 lands before 09. PR 23 lands before 02, because 02 adds the first CHECK constraints and 23 keeps their violation details out of the log. PR 25 lands after 02 so that its migration stacks on 02's, and it takes the next place in the safety chain, before 10.
 
 The operator merges every PR. "Operator review before merge" means the PR also waits for the operator's review of the change itself, as the playbook requires for interaction changes and safety-critical PRs.
 
@@ -45,7 +49,9 @@ The operator merges every PR. "Operator review before merge" means the PR also w
 
 ```mermaid
 flowchart LR
-  P01["01 slice ⚠"] --> P02[02 schema]
+  P01["01 slice ⚠"] --> P23[23 logging]
+  P23 --> P02[02 schema]
+  P01 --> P24[24 worker-retry]
   P01 --> P03[03 prompts]
   P01 --> P04[04 ops]
   P01 --> P05[05 redteam]
@@ -54,8 +60,10 @@ flowchart LR
   P02 --> P13[13 tester]
   P02 --> P08[08 gateway]
   P13 --> P09[09 admin]
+  P02 --> P25["25 undelivered ⚠"]
   P02 --> P10["10 boundaries ⚠"]
-  P01 -. safety chain .-> P10
+  P01 -. safety chain .-> P25
+  P25 -. safety chain .-> P10
   P10 -. safety chain .-> P11["11 guards ⚠"]
   P03 --> P11
   P05 --> P11
@@ -65,9 +73,9 @@ flowchart LR
 
 ⚠ marks a safety-critical PR. Dotted edges are the safety chain: a safety-critical PR starts only after the previous one merges, so the operator reviews them one at a time.
 
-- **Independent after 01.** PRs 02, 03, 04, 05, 06, and 07 each branch from trunk once 01 merges. They run in parallel.
-- **Wait for 02.** PRs 13, 08, and 10 need the full schema. PR 09 also waits for 13, because 13 adds `ADMIN_TELEGRAM_IDS`.
-- **Safety chain.** 01, then 10, then 11, then 12. Each blocked safety-critical PR joins the end of the chain when its spec arrives.
+- **Independent after 01.** PRs 23, 02, 03, 04, 05, 06, 07, and 24 each branch from trunk once 01 merges. They run in parallel. PR 02 may be built before 23 merges, but it lands after 23: its owner rebases onto a trunk that contains 23 before merge prep.
+- **Wait for 02.** PRs 13, 08, 25, and 10 need the full schema. PR 09 also waits for 13, because 13 adds `ADMIN_TELEGRAM_IDS`.
+- **Safety chain.** 01, then 25, then 10, then 11, then 12. Each blocked safety-critical PR joins the end of the chain when its spec arrives.
 
 ### Files each PR may touch
 
@@ -76,16 +84,19 @@ A PR that needs a file outside its row stops and reports the conflict. Shared re
 | Id | Files |
 | --- | --- |
 | 01 | `pyproject.toml`, `uv.lock`, `.python-version`, `.gitignore` (additions only), `.env.example`, `.github/workflows/ci.yml`, `alembic.ini`, `alembic/env.py`, `alembic/versions/0001_*`, `src/sidis/__init__.py`, `src/sidis/__main__.py`, `src/sidis/config.py`, `src/sidis/cli.py`, `src/sidis/crashpoints.py`, `src/sidis/gateway/`, `src/sidis/graph/`, `src/sidis/guards/`, `src/sidis/teacher/`, `src/sidis/sentinel/`, `src/sidis/db/`, `src/sidis/admin/enrol.py`, `tools/fake_telegram/`, `tools/live/`, `.claude/skills/verify/`, `tests/` |
+| 23 | `src/sidis/logsafe.py`, one registration call in `src/sidis/gateway/app.py` and `src/sidis/__main__.py`, a startup guard in `src/sidis/config.py`, the test-only setting registry in `src/sidis/crashpoints.py`, `tools/live/env.py` (marks live runs), `tests/test_logsafe.py`, `tests/test_test_only_settings.py`, `tools/live/scenarios/logsafe.py` |
 | 02 | `src/sidis/db/models/` (new modules), `src/sidis/db/rules.py`, `alembic/versions/0002_*`, `tests/db/` |
 | 03 | `prompts/`, `rubrics/`, `src/sidis/prompts.py`, `tests/test_prompts.py`, startup hook in `src/sidis/__main__.py` |
 | 04 | `scripts/`, `ops/launchd/`, `ops/redis/`, `docs/ops.md` |
 | 05 | `tests/redteam/`, `tools/live/scenarios/redteam.py` |
 | 06 | `src/sidis/llm.py`, `src/sidis/observability.py`, `tests/test_llm.py`, callback wiring in `src/sidis/graph/build.py` |
 | 07 | `src/sidis/review/`, `tests/review/`, scheduler start in `src/sidis/__main__.py` |
+| 24 | `src/sidis/gateway/workers.py`, `src/sidis/gateway/recovery.py`, `src/sidis/gateway/inbox.py`, retry settings in `src/sidis/config.py`, one fault hook in `src/sidis/crashpoints.py`, `tests/gateway/test_retry.py`, `tools/live/scenarios/retry.py` |
 | 13 | `src/sidis/admin/enrol.py`, `src/sidis/gateway/testers.py`, one call in `src/sidis/gateway/whitelist.py`, `ADMIN_TELEGRAM_IDS` in `src/sidis/config.py` and `.env.example`, `tests/tester/`, `tools/live/scenarios/tester.py`, `docs/testing-with-telegram.md` |
 | 08 | `src/sidis/gateway/consent.py`, `src/sidis/gateway/ratelimit.py`, one call each in `src/sidis/gateway/whitelist.py`, `tests/gateway/`, `tools/live/scenarios/gateway.py` |
 | 09 | `src/sidis/admin/bot.py`, `src/sidis/admin/views.py`, `tests/admin/`, `tools/live/scenarios/admin.py`, `tools/fake_telegram/` (second token) |
-| 10 | `src/sidis/db/roles.sql`, `src/sidis/db/session.py`, `src/sidis/examiner/__init__.py` (empty), `.importlinter`, `tests/invariants/`, `tools/live/scenarios/boundaries.py` |
+| 25 | `docs/specs/schema.md`, `docs/specs/CHANGES.md`, `alembic/versions/0003_*`, the `turn_status` enum in `src/sidis/db/`, `src/sidis/db/rules.py` (one rule), `src/sidis/gateway/handlers.py` (`deliver`), `src/sidis/graph/build.py` (`send`), `src/sidis/graph/state.py`, `src/sidis/graph/commit.py`, `tools/fake_telegram/` (a refusal mode), `tests/graph/test_undelivered.py`, `tools/live/scenarios/undelivered.py` |
+| 10 | `src/sidis/db/roles.sql`, `src/sidis/db/session.py`, `src/sidis/examiner/__init__.py` (empty), `.importlinter`, `tests/invariants/`, `tools/live/scenarios/boundaries.py`, `tools/live/blobs.py`, `tests/tools/test_blob_leaks.py` |
 | 11 | `src/sidis/guards/`, `src/sidis/graph/` (distress and blocked edges), `src/sidis/crashpoints.py` (one added point), `prompts/fixed/`, `tests/guards/`, `tests/redteam/` (expected outcomes) |
 | 12 | `src/sidis/sentinel/`, `src/sidis/graph/` (revise loop, fallback, escalate), `src/sidis/graph/commit.py` (review and draft rows), `tests/graph/`, `tools/live/scenarios/revise.py` |
 
@@ -139,6 +150,10 @@ The operator answered the first draft's open questions 1 to 7 on 2026-12-04.
 The operator decided question 9 on 2026-12-04, when execution started.
 
 9. **Who writes the enrolment tables.** The header of `docs/specs/schema.md` says that only the `commit` node writes its tables, and those include `Learner`, `ConsentRecord`, and `IdentityMap`. Enrolment is a researcher action outside any turn, and `ConsentRecord.recorded_by` names a researcher. `src/sidis/admin/enrol.py` writes those three tables under its own `sidis_enrol` DB role, and `commit` writes every other learner table. The invariant-2 test in PR 10 names exactly these two writers.
+
+The operator decided item 10 on 2026-12-05, when PRs 23, 24, and 25 were added.
+
+10. **Follow-up fixes from PR 01's verification.** Issues #12 and #9 become PR 23, which lands before 02. Issues #6, #7, and #10 become PR 24: a failed turn is retried 3 times with backoff, then logged and abandoned, and the worker moves to the learner's next message, with no new student-facing text. Issue #8 becomes PR 25, safety-critical: `turn_status` gains the value UNDELIVERED in `docs/specs/schema.md`, and a reply that was never sent is recorded with it. The `tools/live/blobs.py` item of issue #11 moves into PR 10. The rest of #11 stays open.
 
 ## Open questions
 
@@ -226,9 +241,24 @@ A crash inside the `commit` transaction rolls the transaction back, so recovery 
 - [ ] **Perf.** Applies (reply path). Trunk has no bot, so this PR records the first baseline. Fail when p95 exceeds 1000 ms.
 - [ ] **Review gate.** Safety-critical. Waits for operator review.
 
+### 23 `logging`
+
+- [ ] **Depends on.** 01 merged. Closes issues #12 and #9.
+- [ ] **Change.**
+  - [ ] `src/sidis/logsafe.py` installs one filter on the root logger at startup, from `src/sidis/gateway/app.py` and from the CLI entry in `src/sidis/__main__.py`. When a log record carries an exception from SQLAlchemy or psycopg, the filter replaces its exception text with the exception type and SQLSTATE only. Postgres's `DETAIL`, `HINT`, and `CONTEXT` lines and the SQL text never reach the log. Postgres prints row values in those lines, for example `Key (telegram_user_id)=(...) already exists` on a duplicate `IdentityMap` row, or `Failing row contains (...)` on a CHECK violation. Other log records pass through unchanged.
+  - [ ] `src/sidis/crashpoints.py` holds one registry of every test-only setting: `SIDIS_CRASH_AT`, `SIDIS_FAIL_RECEIPT_AT`, `TEST_GATEWAY_HANDLE_AS_TASKS`, `TEST_GATEWAY_HANDLER_DELAY`, and any setting a later PR adds. At startup, `src/sidis/config.py` refuses to run when any registered setting is set and `SIDIS_LIVE_RUN=1` is not. `tools/live/env.py` sets `SIDIS_LIVE_RUN=1` for the bots it starts.
+- [ ] **Result you see.** A database error that names a Telegram ID or message text in Postgres's error detail logs only its type and SQLSTATE. The bot refuses to start with a test-only setting outside a live run.
+- [ ] **Unit.**
+  - [ ] Insert a duplicate `IdentityMap` row for a synthetic Telegram ID, and violate a temporary CHECK constraint on `raw.turn_text` with a known message text. In both cases the captured log holds the exception type and SQLSTATE and holds neither the ID nor the text. Seeded control: with the filter removed, the same test sees the ID in the log.
+  - [ ] Each registered test-only setting, set without `SIDIS_LIVE_RUN=1`, makes startup exit non-zero with a message naming the setting.
+  - [ ] A test fails when `.env.example`, or any file under `ops/launchd/` once PR 04 adds one, sets a registered test-only setting.
+- [ ] **Live.** Scenario `logsafe`: start the bot, add a temporary CHECK constraint to the live database's `raw.turn_text` that rejects a marker word, and send a message containing the marker. Pass when the bot log holds the error type and SQLSTATE, and neither the marker text nor the learner's synthetic Telegram ID appears anywhere in the log. Then start the bot with `TEST_GATEWAY_HANDLE_AS_TASKS=true` and without `SIDIS_LIVE_RUN`. Pass when the process exits non-zero before any `getUpdates` call.
+- [ ] **Perf.** Applies. The filter runs on every log record on the reply path.
+- [ ] **Review gate.** None beyond merge.
+
 ### 02 `schema`
 
-- [ ] **Depends on.** 01 merged.
+- [ ] **Depends on.** 01 merged. Lands after 23: the owner rebases onto a trunk that contains 23 before merge prep, and reruns the unit and live boxes there.
 - [ ] **Change.** Models and migration `0002` for `ConsentRecord`, `LearnerChunkState`, `CompetenceEvidence`, `AffectiveCue`, `StateTransitionAudit`, and `EscalationItem`, with every enum and constraint in `docs/specs/schema.md` §3. `src/sidis/db/rules.py` implements the §6 rules as pure functions over the Pydantic record models, plus CHECK constraints where a rule fits one row. The functions are not wired into `commit`, because that wiring is PR 14.
 - [ ] **Result you see.** `alembic upgrade head` creates every table in the schema spec. The rule functions reject each invalid example.
 - [ ] **Unit.**
@@ -297,6 +327,28 @@ A crash inside the `commit` transaction rolls the transaction back, so recovery 
 - [ ] **Perf.** Applies. The job shares the event loop with the reply path. Measure with the prune job firing every 5 seconds.
 - [ ] **Review gate.** None beyond merge.
 
+### 24 `worker-retry`
+
+- [ ] **Depends on.** 01 merged. Closes issues #6, #7, and #10.
+- [ ] **Change.**
+  - [ ] A turn that raises is retried up to 3 times after the first attempt, with backoff delays of 1, 2, and 4 seconds, as config values. The attempt count lives in Redis next to the inbox entry, keyed by `update_id` with the inbox's 24-hour TTL, so a restart continues the count instead of starting over.
+  - [ ] When the last retry fails, the worker logs one line with the `learner_key`, the `update_id`, the attempt count, and the exception type, removes the entry from the inbox, and moves on to the learner's next message. The abandoned message gets no reply. The bot sends no new student-facing text. A later message starts a fresh turn, because `recover()` returns Start when the thread state belongs to an earlier update.
+  - [ ] The worker loop survives a Redis error anywhere, including in `inbox.head()`: it logs, backs off, and tries again. `notify()` also restarts a learner's worker task when that task has died.
+  - [ ] Crash recovery sends a `sendChatAction` typing indicator before it starts or resumes a turn whose reply has not been sent.
+- [ ] **Result you see.** A transient failure recovers without the learner writing again. A persistent failure stops after 3 retries, and the learner's next message gets its reply.
+- [ ] **Unit.**
+  - [ ] The retry policy has a table test: success on attempt 1, 2, 3, and 4, and failure on all 4.
+  - [ ] An attempt count stored before a simulated restart is continued after it.
+  - [ ] A Redis error raised from `inbox.head()` does not end the worker, and `notify()` restarts a dead worker task.
+- [ ] **Live.** Scenario `retry`, driven by a test-only fault hook `SIDIS_FAIL_TURN_AT=<update_id>:<count>` registered in `src/sidis/crashpoints.py`.
+  - [ ] Transient: A's turn fails twice. Pass when A gets exactly one reply without sending another message, the gap between receipt and reply is at least 3 seconds, and A has one LEARNER turn row and one TEACHER turn row.
+  - [ ] Persistent: A's update u1 fails on every attempt, and A then sends u2. Pass when the bot log shows 4 attempts for u1 and one abandon line, A receives exactly one `sendMessage`, which answers u2, A's inbox is empty, and no log line holds a Telegram ID or message text.
+  - [ ] Crash mid-retry: crash the bot after u1's second failed attempt and restart it. Pass when u1 is abandoned after 4 attempts in total, not 4 more.
+  - [ ] Redis error in `inbox.head()`: inject one Redis error into A's worker. Pass when A's next message gets its reply.
+  - [ ] Typing on recovery: crash with `SIDIS_CRASH_AT=after_receipt`. Pass when, in the restarted process, a `sendChatAction` for A comes before A's `sendMessage`.
+- [ ] **Perf.** Applies (reply path). Measure with no faults injected.
+- [ ] **Review gate.** The operator asked to review it. Waits for operator review.
+
 ### 13 `tester`
 
 - [ ] **Depends on.** 01 and 02 merged.
@@ -337,9 +389,31 @@ A crash inside the `commit` transaction rolls the transaction back, so recovery 
 - [ ] **Perf.** Applies. The admin bot shares the student bot's event loop. Measure student replies while the admin bot polls.
 - [ ] **Review gate.** Adds an interaction. Waits for operator review.
 
+### 25 `undelivered` ⚠ safety-critical
+
+- [ ] **Depends on.** 01 and 02 merged, and no other safety-critical PR open. Closes issue #8.
+- [ ] **Change.**
+  - [ ] `docs/specs/schema.md` adds UNDELIVERED to `ConversationTurn.turn_status`: a teacher reply that passed `output_guard` but that Telegram never received. §6 gains the rule that UNDELIVERED turns, like DRAFT and REJECTED, never count toward scaffolding exposure. `docs/specs/CHANGES.md` records the change as the operator's decision of 2026-12-05.
+  - [ ] Migration `0003` adds the enum value. Its downgrade refuses to run while any UNDELIVERED row exists.
+  - [ ] `gateway.deliver()` returns whether Telegram accepted the message. A definitive refusal returns false: no active chat ID because the identity was revoked mid-turn, or a Telegram 403 because the learner blocked the bot. A transient error still raises, so PR 24's retries handle it.
+  - [ ] `send` puts `delivered` in graph state, so the post-`send` checkpoint holds it. `commit` writes the final teacher turn as UNDELIVERED with `pedagogically_relevant = false` when `delivered` is false.
+  - [ ] The §6 rule function in `src/sidis/db/rules.py` treats UNDELIVERED as never relevant.
+- [ ] **Result you see.** A reply the learner never received is recorded as UNDELIVERED, never as DELIVERED.
+- [ ] **Unit.**
+  - [ ] `commit` with `delivered = false` writes UNDELIVERED and `pedagogically_relevant = false`.
+  - [ ] The §6 rule rejects an UNDELIVERED turn marked relevant.
+  - [ ] `alembic upgrade head`, `downgrade` to `0002`, and `upgrade head` run clean on an empty database, and the downgrade refuses while an UNDELIVERED row exists.
+  - [ ] The graph path test and its run-time transition check still pass.
+- [ ] **Live.** Scenario `undelivered`. The fake Telegram server gains a mode that answers `sendMessage` for one chat with a 403.
+  - [ ] Revoked mid-turn: hold A's turn with the handler delay, revoke A's `IdentityMap` row, and release it. Pass when A receives no `sendMessage`, and A's final teacher turn is UNDELIVERED with `pedagogically_relevant = false`.
+  - [ ] Blocked bot: the fake server refuses B's chat with a 403. Pass when B's final teacher turn is UNDELIVERED, the turn ran once with no retries, and B's inbox is empty.
+  - [ ] Control: `slice_happy` still passes, and every delivered teacher turn is DELIVERED.
+- [ ] **Perf.** Applies (reply path).
+- [ ] **Review gate.** Safety-critical. Waits for operator review.
+
 ### 10 `boundaries` ⚠ safety-critical
 
-- [ ] **Depends on.** 01 and 02 merged, and no other safety-critical PR open.
+- [ ] **Depends on.** 25 and 02 merged, and no other safety-critical PR open.
 - [ ] **Change.** `src/sidis/db/roles.sql` creates five roles.
   - `sidis_tutor` has SELECT on learner tables.
   - `sidis_commit` has INSERT and UPDATE on learner-state tables.
@@ -348,6 +422,8 @@ A crash inside the `commit` transaction rolls the transaction back, so recovery 
   - `sidis_examiner` has no access to learner tables.
 
   `src/sidis/db/session.py` gives `commit` the only `sidis_commit` engine and `src/sidis/admin/enrol.py` the only `sidis_enrol` engine. `.importlinter` forbids `sidis.teacher` and `sidis.sentinel` from importing `sidis.examiner`, directly or through another module. `src/sidis/examiner/__init__.py` is created empty so that the contract has a target. The Examiner itself stays blocked.
+
+  `tools/live/blobs.py` also searches checkpoint blobs that it cannot decode for msgpack-encoded integers, not only for raw bytes, so an ID stored as an integer inside such a blob is reported. This item moved here from issue #11.
 - [ ] **Result you see.** Postgres itself refuses a learner-table write from any node except `commit`.
 - [ ] **Unit.** `tests/invariants/` holds one test per invariant.
   - [ ] Invariant 2: a write through the `sidis_tutor` engine raises a permission error. Only `src/sidis/graph/commit.py` imports the commit engine, and only `src/sidis/admin/enrol.py` imports the enrol engine (AST check).
@@ -356,6 +432,7 @@ A crash inside the `commit` transaction rolls the transaction back, so recovery 
   - [ ] Invariant 5: `sidis_tutor` cannot select from `identity`. Log capture, Redis keys and values, the checkpoint tables, and a full dump of non-identity tables contain no synthetic Telegram ID.
   - [ ] Invariant 7: a learner with no evidence loads as NOT_ASSESSED with NULL levels, never 0.
   - [ ] Invariants 1 and 6 are covered by 01 and 11.
+  - [ ] `tests/tools/test_blob_leaks.py` plants a synthetic ID as a msgpack integer inside a blob of a type the scan cannot decode. The scan reports it. Seeded control: the scan from before this PR misses it.
 - [ ] **Live.** Scenario `boundaries`: run `slice_happy` and `slice_crash_after_send` with the bot connected through the split roles, and pass when both pass. Then start the bot with a test-only flag that makes `load_state` attempt an INSERT into `conversation_turn`. Pass when the bot log shows a Postgres permission error and the table gains no row from that attempt.
 - [ ] **Perf.** Applies. The role split changes the reply path's connection pools.
 - [ ] **Review gate.** Safety-critical. Waits for operator review.
@@ -420,3 +497,5 @@ These PRs are not planned in detail. Each one stays blocked until its listed dec
 - A crash at `during_send` produces a duplicate reply by design. Power loss can lose about one second of receipts that Redis had not flushed to disk.
 - Recovery reruns unfinished nodes. With stub agents the rerun produces the same reply. With real LLM agents (17, 18), a rerun produces a different draft, which is safe only because nothing was sent before the crash.
 - CI runs on Ubuntu with apt packages, and the Mac mini runs Homebrew packages. PR 04's live box is the only check on macOS.
+- A message that PR 24 abandons after 3 retries leaves no turn rows, because `commit` never ran for it. The log line with its `learner_key` and `update_id` is its only record. If the failure happens in `commit` after the reply was sent, the learner saw a reply that the database does not hold.
+- PR 25 treats only a missing chat ID and a Telegram 403 as definitive non-delivery. Other refusals that Telegram may return are retried by PR 24 and then abandoned, not recorded as UNDELIVERED.
