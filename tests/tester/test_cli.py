@@ -125,3 +125,29 @@ def run_unprotected(database_url: str, tmp_path: Path) -> subprocess.CompletedPr
             text=True,
             timeout=60,
         )
+
+
+def test_rejected_arguments_are_never_echoed(run: Run) -> None:
+    secret = str(X)
+    for argv in (("enrol-testers", secret), ("seed-chunk", secret), (secret,)):
+        result = run(*argv)
+        assert result.returncode == 2
+        output = result.stdout + result.stderr
+        assert secret not in output
+        assert not any(secret[i : i + 6] in output for i in range(len(secret) - 5))
+    assert "takes no arguments" in run("enrol-testers", secret).stderr
+
+
+def test_stock_argparse_would_echo_the_argument() -> None:
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import argparse,sys;argparse.ArgumentParser(prog='sidis').parse_args(sys.argv[1:])",
+            str(X),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert str(X) in result.stderr

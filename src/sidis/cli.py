@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import logging
+from typing import NoReturn
 
 from sidis import __doc__ as _doc
 from sidis.admin.enrol import enrol_synthetic, sync_testers
@@ -53,15 +54,30 @@ def _run_bot() -> None:
     asyncio.run(run(get_settings()))
 
 
+class _QuietParser(argparse.ArgumentParser):
+    """Argparse errors quote the offending argv, which can hold a Telegram ID. Never echo it."""
+
+    def error(self, message: str) -> NoReturn:
+        self.exit(2, f"{self.prog}: error: invalid arguments (not shown); see --help\n")
+
+
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(prog="sidis", description=_doc)
+    parser = _QuietParser(prog="sidis", description=_doc)
     commands = parser.add_subparsers(dest="command")
     commands.add_parser("run", help="run the bot (default)")
     enrol = commands.add_parser("enrol-synthetic", help="create synthetic learners")
     enrol.add_argument("--count", type=int, default=1)
     commands.add_parser("enrol-testers", help="enrol the ADMIN_TELEGRAM_IDS from .env as testers")
     commands.add_parser("seed-chunk", help="create the synthetic learning chunk")
-    args = parser.parse_args(argv)
+    args, extra = parser.parse_known_args(argv)
+    if extra and args.command == "enrol-testers":
+        parser.exit(
+            2,
+            "sidis: error: enrol-testers takes no arguments; "
+            "Telegram IDs are read from ADMIN_TELEGRAM_IDS in .env\n",
+        )
+    if extra:
+        parser.error("")
     install_logsafe()
     if args.command in (None, "run"):
         _run_bot()

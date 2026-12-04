@@ -4,7 +4,7 @@ from functools import lru_cache
 from typing import Annotated
 
 from dotenv import dotenv_values
-from pydantic import BeforeValidator, SecretStr
+from pydantic import BeforeValidator, Field, SecretStr
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from sidis.crashpoints import LIVE_RUN_ENV_VAR, TEST_ONLY_SETTINGS
@@ -42,7 +42,7 @@ class Settings(BaseSettings):
     recursion_limit: int = 25
     reply_max_chars: int = 4000
     polling_timeout: int = 10
-    admin_telegram_ids: TelegramIds = frozenset()
+    admin_telegram_ids: TelegramIds = Field(default=frozenset(), repr=False, exclude=True)
 
     test_gateway_handle_as_tasks: bool = False
     test_gateway_handler_delay: float = 0.0

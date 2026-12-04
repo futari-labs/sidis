@@ -39,3 +39,11 @@ def test_malformed_admin_ids_fail_without_echoing_the_input(
     with pytest.raises(ValidationError) as caught:
         settings(monkeypatch, value)
     assert "10000000000001" not in str(caught.value)
+
+
+def test_settings_repr_and_dump_hold_no_admin_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    loaded = settings(monkeypatch, "10000000000001")
+    assert loaded.admin_telegram_ids == frozenset({10000000000001})
+    for text in (repr(loaded), str(loaded), loaded.model_dump_json()):
+        assert "10000000000001" not in text
+        assert "100000" not in text
