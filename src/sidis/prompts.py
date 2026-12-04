@@ -12,7 +12,7 @@ MAX_INSTRUCTION_WORDS = 20
 PROMPTS_DIR_ENV = "SIDIS_PROMPTS_DIR"
 DEFAULT_PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
 
-_NUMBERED = re.compile(r"^\s*\d+[.)]\s+(?P<body>\S.*)$")
+_NUMBERED = re.compile(r"^[\s>*_+-]*\d+\s*[.)][*_]*(?P<body>.*)$")
 _FRONT_MATTER_FENCE = "---"
 
 
@@ -124,8 +124,8 @@ def numbered_instructions(text: str) -> list[tuple[int, str]]:
 
 def find_violations(root: Path) -> list[Violation]:
     violations = []
-    for path in sorted(root.rglob("*.md")):
-        text, _ = _read(path)
+    for path in sorted(p for p in root.rglob("*") if p.is_file()):
+        text = path.read_bytes().decode("utf-8", errors="replace")
         for number, body in numbered_instructions(text):
             words = len(body.split())
             if words > MAX_INSTRUCTION_WORDS:

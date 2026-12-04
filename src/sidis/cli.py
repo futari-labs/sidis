@@ -27,7 +27,9 @@ async def _seed_chunk() -> None:
 def _run_bot() -> None:
     from sidis.config import get_settings
     from sidis.gateway.app import run
+    from sidis.prompts import startup_check
 
+    startup_check()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     asyncio.run(run(get_settings()))
 
