@@ -83,7 +83,8 @@ def make_commit(
                 teacher_turns[revision] = teacher_turn
                 status = TurnStatus.REJECTED
                 if is_final:
-                    status = TurnStatus.DELIVERED if state["delivered"] else TurnStatus.UNDELIVERED
+                    delivered = state.get("delivered", False)
+                    status = TurnStatus.DELIVERED if delivered else TurnStatus.UNDELIVERED
                 turns.append(
                     _turn_row(teacher_turn, session_id, state["chunk_id"], TurnRole.TEACHER, status)
                 )

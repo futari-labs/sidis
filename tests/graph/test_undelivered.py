@@ -80,7 +80,7 @@ async def test_post_send_checkpoint_holds_delivered(refused: Harness) -> None:
     assert snapshot.values["delivered"] is False
 
 
-async def test_commit_requires_the_delivered_flag(sessions: async_sessionmaker) -> None:
+async def test_missing_delivered_flag_commits_undelivered(sessions: async_sessionmaker) -> None:
     await seed_synthetic_chunk(sessions)
     learner = await enrol_synthetic(sessions)
     state = {
@@ -89,12 +89,15 @@ async def test_commit_requires_the_delivered_flag(sessions: async_sessionmaker) 
         "text": "hi",
         "chunk_id": None,
         "drafts": [{"revision": 0, "text": "a"}],
-        "reviews": [],
+        "reviews": [
+            {"revision_number": 0, "verdict": "APPROVE", "rule_ids": [], "revision_reason": None}
+        ],
         "reply_text": "a",
     }
-    with pytest.raises(KeyError):
-        await make_commit(sessions)(state)  # type: ignore[arg-type]
-    assert await teacher_turns(sessions) == []
+    await make_commit(sessions)(state)  # type: ignore[arg-type]
+    [turn] = await teacher_turns(sessions)
+    assert turn.turn_status is TurnStatus.UNDELIVERED
+    assert turn.pedagogically_relevant is False
 
 
 def turn_data(status: TurnStatus, relevant: bool) -> TurnData:
