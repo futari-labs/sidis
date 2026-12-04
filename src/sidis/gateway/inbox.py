@@ -1,0 +1,80 @@
+import json
+from dataclasses import asdict, dataclass
+
+import redis.asyncio as aioredis
+
+SEEN_TTL_SECONDS = 24 * 3600
+
+RECEIVE_SCRIPT = """
+if redis.call('SET', KEYS[1], '1', 'NX', 'EX', ARGV[1]) then
+  redis.call('RPUSH', KEYS[2], ARGV[2])
+  redis.call('SADD', KEYS[3], ARGV[3])
+  return 1
+end
+return 0
+"""
+
+ACK_SCRIPT = """
+for _, raw in ipairs(redis.call('LRANGE', KEYS[1], 0, -1)) do
+  if cjson.decode(raw).update_id == tonumber(ARGV[2]) then
+    redis.call('LREM', KEYS[1], 1, raw)
+  end
+end
+if redis.call('LLEN', KEYS[1]) == 0 then
+  redis.call('SREM', KEYS[2], ARGV[1])
+end
+return 1
+"""
+
+
+@dataclass(frozen=True)
+class InboxEntry:
+    update_id: int
+    text: str
+    received_at: str
+
+
+class Inbox:
+    def __init__(self, client: aioredis.Redis, prefix: str) -> None:
+        self._client = client
+        self._prefix = prefix
+        self._receive = client.register_script(RECEIVE_SCRIPT)
+        self._ack = client.register_script(ACK_SCRIPT)
+
+    def _seen_key(self, update_id: int) -> str:
+        return f"{self._prefix}seen:{update_id}"
+
+    def _inbox_key(self, learner_key: str) -> str:
+        return f"{self._prefix}inbox:{learner_key}"
+
+    @property
+    def _learners_key(self) -> str:
+        return f"{self._prefix}inbox:learners"
+
+    async def receive(self, learner_key: str, entry: InboxEntry) -> bool:
+        appended = await self._receive(
+            keys=[
+                self._seen_key(entry.update_id),
+                self._inbox_key(learner_key),
+                self._learners_key,
+            ],
+            args=[SEEN_TTL_SECONDS, json.dumps(asdict(entry)), learner_key],
+        )
+        return bool(appended)
+
+    async def head(self, learner_key: str) -> InboxEntry | None:
+        raw = await self._client.lindex(self._inbox_key(learner_key), 0)
+        return InboxEntry(**json.loads(raw)) if raw else None
+
+    async def entries(self, learner_key: str) -> list[InboxEntry]:
+        raws = await self._client.lrange(self._inbox_key(learner_key), 0, -1)
+        return [InboxEntry(**json.loads(raw)) for raw in raws]
+
+    async def ack(self, learner_key: str, update_id: int) -> None:
+        await self._ack(
+            keys=[self._inbox_key(learner_key), self._learners_key],
+            args=[learner_key, update_id],
+        )
+
+    async def learners(self) -> list[str]:
+        return sorted(await self._client.smembers(self._learners_key))

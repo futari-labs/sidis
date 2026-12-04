@@ -1,5 +1,6 @@
 import argparse
 import asyncio
+import logging
 
 from sidis import __doc__ as _doc
 from sidis.admin.enrol import enrol_synthetic
@@ -23,14 +24,25 @@ async def _seed_chunk() -> None:
     await engine.dispose()
 
 
+def _run_bot() -> None:
+    from sidis.config import get_settings
+    from sidis.gateway.app import run
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    asyncio.run(run(get_settings()))
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="sidis", description=_doc)
-    commands = parser.add_subparsers(dest="command", required=True)
+    commands = parser.add_subparsers(dest="command")
+    commands.add_parser("run", help="run the bot (default)")
     enrol = commands.add_parser("enrol-synthetic", help="create synthetic learners")
     enrol.add_argument("--count", type=int, default=1)
     commands.add_parser("seed-chunk", help="create the synthetic learning chunk")
     args = parser.parse_args(argv)
-    if args.command == "enrol-synthetic":
+    if args.command in (None, "run"):
+        _run_bot()
+    elif args.command == "enrol-synthetic":
         asyncio.run(_enrol_synthetic(args.count))
     elif args.command == "seed-chunk":
         asyncio.run(_seed_chunk())
