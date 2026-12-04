@@ -4,7 +4,7 @@ How to prepare the machine, deploy an update, and check that the bot is healthy.
 
 ## Before you start
 
-- Check the repo out outside `~/Documents`, `~/Desktop` and `~/Downloads`, for example `~/sidis`. macOS blocks launchd jobs from reading those folders, and the bot then hangs at startup with an empty log.
+- Check the repo out outside `~/Documents`, `~/Desktop` and `~/Downloads`, for example `~/sidis`. macOS blocks launchd jobs from reading those folders, and the bot then hangs at startup with an empty log. `scripts/setup.sh` and `scripts/deploy.sh` refuse to run from them (also iCloud Drive and `/Volumes`) and exit 1.
 - Install [Homebrew](https://brew.sh) and [uv](https://docs.astral.sh/uv/).
 - The bot uses long polling. Open no inbound ports. Redis and Postgres listen on localhost only.
 
@@ -17,12 +17,12 @@ scripts/setup.sh
 The script is safe to rerun. Each step prints `ok` or `changed`, and the last line says `no changes` when nothing changed. It does this, in order:
 
 1. Installs `postgresql@17`, `pgvector` and `redis` with Homebrew.
-2. Renders `ops/redis/sidis.conf` to the Homebrew Redis config (`$(brew --prefix)/etc/redis.conf`) and keeps the stock file once as `redis.conf.stock`. It creates the data directory with mode `0700`. It restarts Redis when the config changed.
+2. If Redis is already running with `appendonly no`, runs `CONFIG SET appendonly yes` and waits for the AOF rewrite, so keys already in memory survive the restart. Then renders `ops/redis/sidis.conf` to the Homebrew Redis config (`$(brew --prefix)/etc/redis.conf`) and keeps the stock file once as `redis.conf.stock`. It creates the data directory with mode `0700`. It restarts Redis when the config changed.
 3. Starts Redis and `postgresql@17` with `brew services`.
 4. Creates the database `sidis` (override with `SIDIS_DB_NAME`).
 5. Runs `uv sync --locked` and `alembic upgrade head`. The first migration creates the `identity`, `raw` and `langgraph` schemas.
-6. Creates `.env` from `.env.example` with a generated `LOG_PEPPER`, mode `0600`, if `.env` does not exist. It never prints `.env` values.
-7. Installs the launchd plist at `~/Library/LaunchAgents/dev.sidis.plist`. It does not load it.
+6. Creates `.env` from `.env.example` with a generated `LOG_PEPPER`, created under `umask 077` (mode `0600`), if `.env` does not exist. It never prints `.env` values.
+7. Creates `logs/` (`0700`) and the log file (`0600`), then installs the launchd plist at `~/Library/LaunchAgents/dev.sidis.plist`. It does not load it.
 
 After the first run, edit `.env` and set `TELEGRAM_BOT_TOKEN`. Secrets live only in `.env` on this machine. Never commit it.
 
