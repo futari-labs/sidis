@@ -39,7 +39,7 @@ async def one_run(messages: int, learners: int) -> dict:
         results = await asyncio.gather(
             *(one_learner(env, f"L{i}", per_learner) for i in range(learners))
         )
-        crashes = env.unexpected_crashes()
+        crashes = [c for c in env.unexpected_crashes() if not c.ok]
         if crashes:
             raise RuntimeError(crashes[0].detail)
     latencies = [value for chunk in results for value in chunk]

@@ -139,14 +139,14 @@ class LiveEnv:
         checks = []
         for index, bot in enumerate(self.bots, start=1):
             code = bot.exit_code()
-            if code is not None and not bot.stopped_by_us and not bot.crash_requested:
-                checks.append(
-                    Check(
-                        f"{self.label}: bot {index} did not crash unrequested",
-                        False,
-                        f"exit code {code}",
-                    )
+            crashed = code is not None and not bot.stopped_by_us and not bot.crash_requested
+            checks.append(
+                Check(
+                    f"{self.label}: bot {index} did not crash unrequested",
+                    not crashed,
+                    f"exit code {code}",
                 )
+            )
         return checks
 
     async def close(self) -> None:

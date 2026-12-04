@@ -50,6 +50,9 @@ async def run(settings: Settings) -> None:
             )
             dispatcher = Dispatcher()
             dispatcher.include_router(gateway.router())
+            await runner.recover_all()
+            for learner_key in await inbox.learners():
+                workers.notify(learner_key)
             log.info("startup complete")
             try:
                 await dispatcher.start_polling(
