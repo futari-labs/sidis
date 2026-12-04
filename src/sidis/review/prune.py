@@ -1,17 +1,18 @@
+import asyncio
 import logging
 from dataclasses import dataclass
 from enum import StrEnum
 
-from langgraph.pregel import Pregel
 from psycopg_pool import AsyncConnectionPool
 
 from sidis.gateway.inbox import Inbox
-from sidis.gateway.recovery import ThreadView
 
 log = logging.getLogger(__name__)
 
 CHECKPOINT_TABLES = ("checkpoint_blobs", "checkpoint_writes", "checkpoints")
 LOCK_TIMEOUT = "2s"
+STATEMENT_TIMEOUT = "2s"
+INBOX_RECHECK_TIMEOUT_SECONDS = 0.5
 
 THREADS_SQL = """
 SELECT thread_id,
@@ -27,7 +28,6 @@ class Outcome(StrEnum):
     PRUNED = "pruned"
     KEPT_RECENT = "kept_recent"
     KEPT_INBOX = "kept_inbox"
-    KEPT_PENDING = "kept_pending"
     KEPT_CHANGED = "kept_changed"
     KEPT_BUSY = "kept_busy"
 
@@ -49,16 +49,15 @@ class PruneReport:
 class CheckpointPruner:
     """Deletes the checkpoints of finished threads so the checkpointer holds in-flight turns only.
 
-    A thread is prunable when its last run ended more than `min_age_seconds` ago, its learner's
-    inbox is empty, and its state has an empty `next`. Those are the threads crash recovery
-    never reads. `delete` re-checks under a table lock, so a turn that starts after `check`
-    keeps its checkpoints.
+    A thread is prunable when its last checkpoint is older than `min_age_seconds` and its
+    learner's inbox is empty. Recovery reads a thread's state only when the inbox head has the
+    same update_id, and an inbox entry lives until after `commit`, so an empty inbox means no
+    turn needs the thread, whatever its `next`. That includes a turn abandoned mid-graph.
+    `delete` re-checks under a table lock, so a turn that starts after `check` keeps its
+    checkpoints.
     """
 
-    def __init__(
-        self, graph: Pregel, pool: AsyncConnectionPool, inbox: Inbox, min_age_seconds: int
-    ) -> None:
-        self._graph = graph
+    def __init__(self, pool: AsyncConnectionPool, inbox: Inbox, min_age_seconds: int) -> None:
         self._pool = pool
         self._inbox = inbox
         self._min_age_seconds = min_age_seconds
@@ -79,20 +78,23 @@ class CheckpointPruner:
     async def check(self, candidate: Candidate) -> Outcome:
         if await self._inbox.head(candidate.thread_id) is not None:
             return Outcome.KEPT_INBOX
-        config = {"configurable": {"thread_id": candidate.thread_id}}
-        if ThreadView.from_snapshot(await self._graph.aget_state(config)).next:
-            return Outcome.KEPT_PENDING
         return Outcome.PRUNED
 
     async def delete(self, candidate: Candidate) -> Outcome:
         """Delete one thread unless something changed since `check` looked at it.
 
-        The table lock holds back a turn's checkpoint insert while the re-check and the delete
-        run. That insert then finds no state, which recovery reads as Start.
+        The table lock holds back every turn's checkpoint insert, so the whole locked section is
+        bounded: `statement_timeout` for each statement and a short timeout on the inbox re-check.
+        Any timeout rolls back, releases the lock and returns `KEPT_BUSY`.
+
+        A turn whose insert waits on the lock may write a checkpoint whose parent was just
+        deleted, with earlier list-channel blobs missing. That is harmless today because
+        `input_guard` and `load_state` reset the per-turn channels at the start of every turn.
         """
         try:
             async with self._pool.connection() as conn, conn.transaction():
                 await conn.execute(f"SET LOCAL lock_timeout = '{LOCK_TIMEOUT}'")
+                await conn.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'")
                 await conn.execute(
                     f"LOCK TABLE {', '.join(CHECKPOINT_TABLES)} IN SHARE ROW EXCLUSIVE MODE"
                 )
@@ -103,7 +105,10 @@ class CheckpointPruner:
                 row = await cursor.fetchone()
                 if row is None or row["latest"] != candidate.latest_checkpoint_id:
                     return Outcome.KEPT_CHANGED
-                if await self._inbox.head(candidate.thread_id) is not None:
+                head = await asyncio.wait_for(
+                    self._inbox.head(candidate.thread_id), INBOX_RECHECK_TIMEOUT_SECONDS
+                )
+                if head is not None:
                     return Outcome.KEPT_INBOX
                 for table in CHECKPOINT_TABLES:
                     await conn.execute(

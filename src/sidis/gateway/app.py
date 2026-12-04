@@ -58,7 +58,6 @@ async def run(settings: Settings) -> None:
             dispatcher.include_router(gateway.router())
             scheduler = await start_scheduler(
                 CheckpointPruner(
-                    graph,
                     checkpointer.conn,  # type: ignore[arg-type]
                     inbox,
                     settings.checkpoint_prune_min_age_seconds,

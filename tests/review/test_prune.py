@@ -1,11 +1,17 @@
 import asyncio
+import time
 
 import psycopg
 from sqlalchemy import func, select
 
 from sidis.admin.enrol import Enrolment
 from sidis.db.models import ConversationTurn
-from sidis.review.prune import Candidate, CheckpointPruner, Outcome
+from sidis.review.prune import (
+    INBOX_RECHECK_TIMEOUT_SECONDS,
+    Candidate,
+    CheckpointPruner,
+    Outcome,
+)
 from tests.conftest import TEST_DB
 from tests.review.conftest import Rig, checkpoint_rows, checkpoint_threads, learner_table_counts
 
@@ -47,14 +53,28 @@ async def test_second_run_deletes_nothing(rig: Rig) -> None:
     assert learner_table_counts() == learner_rows
 
 
-async def test_keeps_thread_held_mid_run_and_prunes_the_rest(rig: Rig) -> None:
+async def test_prunes_abandoned_mid_run_thread_with_empty_inbox(rig: Rig) -> None:
+    abandoned, done = await rig.enrol(), await rig.enrol()
+    await rig.run_turn(done, 1)
+    await rig.hold_turn(abandoned, 2)
+    config = {"configurable": {"thread_id": abandoned.learner_key}}
+    assert tuple((await rig.graph.aget_state(config)).next) == ("send",)  # type: ignore[attr-defined]
+
+    report = await rig.pruner.run()
+
+    assert report.counts == {Outcome.PRUNED: 2}
+    assert checkpoint_threads() == set()
+
+
+async def test_keeps_mid_run_thread_whose_learner_has_an_inbox_entry(rig: Rig) -> None:
     held, done = await rig.enrol(), await rig.enrol()
     await rig.run_turn(done, 1)
+    await rig.add_inbox(held, 2)
     await rig.hold_turn(held, 2)
 
     report = await rig.pruner.run()
 
-    assert report.counts == {Outcome.PRUNED: 1, Outcome.KEPT_PENDING: 1}
+    assert report.counts == {Outcome.PRUNED: 1, Outcome.KEPT_INBOX: 1}
     assert checkpoint_threads() == {held.learner_key}
 
 
@@ -73,7 +93,7 @@ async def test_keeps_finished_thread_of_learner_with_inbox_entry(rig: Rig) -> No
 async def test_keeps_thread_younger_than_min_age(rig: Rig) -> None:
     learner = await rig.enrol()
     await rig.run_turn(learner, 1)
-    young = CheckpointPruner(rig.pruner._graph, rig.pruner._pool, rig.inbox, 3600)
+    young = CheckpointPruner(rig.pruner._pool, rig.inbox, 3600)
 
     report = await young.run()
 
@@ -128,3 +148,26 @@ async def test_pruning_while_turns_run_neither_deadlocks_nor_breaks_turns(rig: R
     async with rig.sessions() as session:
         turns = await session.scalar(select(func.count()).select_from(ConversationTurn))
     assert turns == 24
+
+
+async def test_hung_inbox_recheck_returns_busy_and_releases_the_lock(rig: Rig) -> None:
+    learner, other = await rig.enrol(), await rig.enrol()
+    await rig.run_turn(learner, 1)
+    candidate = candidate_for(learner.learner_key)
+    before = checkpoint_rows()
+
+    async def hang(learner_key: str) -> None:
+        await asyncio.Event().wait()
+
+    rig.inbox.head = hang  # type: ignore[method-assign]
+    started = time.monotonic()
+    deleting = asyncio.create_task(rig.pruner.delete(candidate))
+    await asyncio.sleep(0.1)
+    await asyncio.wait_for(rig.run_turn(other, 2), 5)
+    outcome = await deleting
+    elapsed = time.monotonic() - started
+
+    assert outcome is Outcome.KEPT_BUSY
+    assert elapsed < INBOX_RECHECK_TIMEOUT_SECONDS + 1
+    assert learner.learner_key in checkpoint_threads()
+    assert checkpoint_rows()["checkpoints"] > before["checkpoints"]

@@ -97,7 +97,7 @@ async def rig(
 
     async with open_checkpointer(database_url) as saver:
         graph = build_graph(GraphDeps(sessions=sessions, deliver=deliver), saver)
-        pruner = CheckpointPruner(graph, saver.conn, inbox, min_age_seconds=0)  # type: ignore[arg-type]
+        pruner = CheckpointPruner(saver.conn, inbox, min_age_seconds=0)  # type: ignore[arg-type]
         rig = Rig(graph, sessions, inbox, pruner)
         holder["rig"] = rig
         yield rig

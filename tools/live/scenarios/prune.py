@@ -126,6 +126,38 @@ async def crash_run() -> list[Check]:
         ]
 
 
+async def abandoned_run() -> list[Check]:
+    """A turn left mid-graph whose inbox entry is gone, as PR 24 leaves an abandoned turn."""
+    async with live_env("prune_abandoned") as env:
+        a = await env.enrol("A")
+        env.fake.inject(a.telegram_user_id, "hello", 1)
+        first = env.start_bot(crash_at="mid_graph:1")
+        code = await first.wait_exit(20)
+        crashed_with_state = checkpoint_threads(env) == {a.learner_key}
+        prefix = env.redis_prefix
+        await env.redis.delete(f"{prefix}inbox:{a.learner_key}", f"{prefix}seen:1")
+        await env.redis.srem(f"{prefix}inbox:learners", a.learner_key)
+        env.start_bot(
+            extra_env={
+                "CHECKPOINT_PRUNE_INTERVAL_SECONDS": "1",
+                "CHECKPOINT_PRUNE_MIN_AGE_SECONDS": "0",
+            }
+        )
+        pruned = await wait_for(lambda: checkpoint_threads(env) == set(), 15)
+        log = env.log_text()
+        return [
+            Check("the bot crashed at mid_graph", code == CRASH_EXIT, str(code)),
+            Check("the crashed turn left checkpoints behind", crashed_with_state),
+            Check("the pruner removed the abandoned thread", pruned),
+            Check(
+                "the log reports the prune",
+                f"pruned checkpoints learner={a.learner_key}" in log,
+            ),
+            Check("A never received a reply", not env.fake.sent_to(a.telegram_user_id)),
+            *env.unexpected_crashes(),
+        ]
+
+
 @scenario
 async def prune() -> list[Check]:
-    return [*await held_turn_run(), *await crash_run()]
+    return [*await held_turn_run(), *await crash_run(), *await abandoned_run()]
