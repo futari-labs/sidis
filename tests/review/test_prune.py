@@ -171,3 +171,26 @@ async def test_hung_inbox_recheck_returns_busy_and_releases_the_lock(rig: Rig) -
     assert elapsed < INBOX_RECHECK_TIMEOUT_SECONDS + 1
     assert learner.learner_key in checkpoint_threads()
     assert checkpoint_rows()["checkpoints"] > before["checkpoints"]
+
+
+async def test_pass_ends_at_first_lock_failure_and_prunes_after_the_lock_is_gone(
+    rig: Rig,
+) -> None:
+    for update_id in (1, 2, 3):
+        await rig.run_turn(await rig.enrol(), update_id)
+    holder = psycopg.connect(f"dbname={TEST_DB}", autocommit=True)
+    holder.execute("BEGIN")
+    holder.execute("LOCK TABLE langgraph.checkpoints IN SHARE UPDATE EXCLUSIVE MODE")
+    try:
+        started = time.monotonic()
+        report = await rig.pruner.run()
+        elapsed = time.monotonic() - started
+        assert report.counts == {Outcome.KEPT_BUSY: 1}
+        assert elapsed < 1
+        assert len(checkpoint_threads()) == 3
+    finally:
+        holder.execute("COMMIT")
+        holder.close()
+
+    assert (await rig.pruner.run()).counts == {Outcome.PRUNED: 3}
+    assert checkpoint_threads() == set()

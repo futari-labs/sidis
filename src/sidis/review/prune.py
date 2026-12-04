@@ -3,6 +3,7 @@ import logging
 from dataclasses import dataclass
 from enum import StrEnum
 
+from psycopg.errors import LockNotAvailable
 from psycopg_pool import AsyncConnectionPool
 
 from sidis.gateway.inbox import Inbox
@@ -10,7 +11,7 @@ from sidis.gateway.inbox import Inbox
 log = logging.getLogger(__name__)
 
 CHECKPOINT_TABLES = ("checkpoint_blobs", "checkpoint_writes", "checkpoints")
-LOCK_TIMEOUT = "2s"
+LOCK_TIMEOUT = "100ms"
 STATEMENT_TIMEOUT = "2s"
 INBOX_RECHECK_TIMEOUT_SECONDS = 0.5
 
@@ -22,6 +23,10 @@ FROM checkpoints
 GROUP BY thread_id
 ORDER BY thread_id
 """
+
+
+class LockBusy(Exception):
+    """Another session holds a conflicting lock on a checkpoint table."""
 
 
 class Outcome(StrEnum):
@@ -71,7 +76,12 @@ class CheckpointPruner:
             candidate = Candidate(row["thread_id"], row["latest"])
             outcome = await self.check(candidate) if row["old"] else Outcome.KEPT_RECENT
             if outcome is Outcome.PRUNED:
-                outcome = await self.delete(candidate)
+                try:
+                    outcome = await self.delete(candidate)
+                except LockBusy:
+                    log.warning("checkpoint tables are locked; ending this prune pass")
+                    counts[Outcome.KEPT_BUSY] = counts.get(Outcome.KEPT_BUSY, 0) + 1
+                    break
             counts[outcome] = counts.get(outcome, 0) + 1
         return PruneReport(counts)
 
@@ -86,6 +96,11 @@ class CheckpointPruner:
         The table lock holds back every turn's checkpoint insert, so the whole locked section is
         bounded: `statement_timeout` for each statement and a short timeout on the inbox re-check.
         Any timeout rolls back, releases the lock and returns `KEPT_BUSY`.
+
+        Waiting for the lock is bounded by `LOCK_TIMEOUT`, because the pending request already
+        queues every turn's insert behind it while autovacuum or ANALYZE holds the table. A lock
+        timeout raises `LockBusy` so `run` ends the pass instead of waiting again for the next
+        thread.
 
         A turn whose insert waits on the lock may write a checkpoint whose parent was just
         deleted, with earlier list-channel blobs missing. That is harmless today because
@@ -114,6 +129,8 @@ class CheckpointPruner:
                     await conn.execute(
                         f"DELETE FROM {table} WHERE thread_id = %s", (candidate.thread_id,)
                     )
+        except LockNotAvailable as exc:
+            raise LockBusy from exc
         except Exception:
             log.exception("prune of one thread failed; it keeps its checkpoints")
             return Outcome.KEPT_BUSY
