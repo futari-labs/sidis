@@ -1,18 +1,22 @@
 import asyncio
 import logging
+import os
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from typing import NoReturn
 
 from aiogram import Bot, Router
 from aiogram.enums import ChatAction
 from aiogram.types import Message, Update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from sidis.crashpoints import crashpoint
+from sidis.crashpoints import crashpoint, receipt_fault
 from sidis.gateway.identity import active_chat_id, active_learner_key, log_id
 from sidis.gateway.inbox import Inbox, InboxEntry
 
 log = logging.getLogger(__name__)
+
+RECEIPT_FAILURE_EXIT = 70
 
 
 class Gateway:
@@ -43,16 +47,13 @@ class Gateway:
         if self.handler_delay:
             await asyncio.sleep(self.handler_delay)
         crashpoint("before_receipt", update_id)
-        if message.from_user is None or message.text is None:
-            log.info("ignored update without sender or text update_id=%s", update_id)
+        try:
+            received = await self._record(message, update_id)
+        except Exception as error:
+            self._fail_closed(error, update_id)
+        if received is None:
             return
-        learner_key = await active_learner_key(self.sessions, message.from_user.id)
-        if learner_key is None:
-            sender = log_id(self.pepper, message.from_user.id)
-            log.info("ignored unknown or revoked sender=%s update_id=%s", sender, update_id)
-            return
-        entry = InboxEntry(update_id, message.text, datetime.now(UTC).isoformat())
-        appended = await self.inbox.receive(learner_key, entry)
+        learner_key, appended = received
         crashpoint("after_receipt", update_id)
         if not appended:
             log.info("dropped duplicate update_id=%s learner=%s", update_id, learner_key)
@@ -60,6 +61,31 @@ class Gateway:
         log.info("received update_id=%s learner=%s", update_id, learner_key)
         self._start_typing(message.chat.id)
         self.notify(learner_key)
+
+    async def _record(self, message: Message, update_id: int) -> tuple[str, bool] | None:
+        """Write the update to the inbox. Returns None when it is ignored."""
+        receipt_fault(update_id)
+        if message.from_user is None or message.text is None:
+            log.info("ignored update without sender or text update_id=%s", update_id)
+            return None
+        learner_key = await active_learner_key(self.sessions, message.from_user.id)
+        if learner_key is None:
+            sender = log_id(self.pepper, message.from_user.id)
+            log.info("ignored unknown or revoked sender=%s update_id=%s", sender, update_id)
+            return None
+        entry = InboxEntry(update_id, message.text, datetime.now(UTC).isoformat())
+        return learner_key, await self.inbox.receive(learner_key, entry)
+
+    def _fail_closed(self, error: Exception, update_id: int) -> NoReturn:
+        # aiogram confirms the offset before the handler runs and swallows handler errors.
+        # Exiting is the only way to leave the update unconfirmed so Telegram redelivers it.
+        # Log the type only: exception text can carry parameters.
+        log.critical(
+            "receipt failed, exiting so the update is redelivered update_id=%s error=%s",
+            update_id,
+            type(error).__name__,
+        )
+        os._exit(RECEIPT_FAILURE_EXIT)
 
     def _start_typing(self, chat_id: int) -> None:
         task = asyncio.create_task(self._typing(chat_id))

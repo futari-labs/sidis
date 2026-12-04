@@ -31,3 +31,13 @@ def crashpoint(point: CrashPoint, update_id: int | None = None) -> None:
         return
     log.critical("crashpoint %s hit for update_id=%s", point, update_id)
     os._exit(137)
+
+
+FAULT_ENV_VAR = "SIDIS_FAIL_RECEIPT_AT"
+
+
+def receipt_fault(update_id: int) -> None:
+    """Test-only: raise inside the receipt step for the named update_id. Off unless set."""
+    target = os.environ.get(FAULT_ENV_VAR)
+    if target and update_id == int(target):
+        raise RuntimeError("injected receipt fault")

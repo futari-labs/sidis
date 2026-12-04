@@ -91,7 +91,11 @@ class LiveEnv:
     def start_bot(
         self, crash_at: str | None = None, extra_env: dict[str, str] | None = None
     ) -> BotProcess:
-        env = {k: v for k, v in os.environ.items() if k != "SIDIS_CRASH_AT"}
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("SIDIS_CRASH_AT", "SIDIS_FAIL_RECEIPT_AT")
+        }
         env.update(
             TELEGRAM_BOT_TOKEN="123456:TEST",
             TELEGRAM_API_BASE=self.fake.base_url,

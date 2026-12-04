@@ -14,6 +14,7 @@ async def open_checkpointer(database_url: str) -> AsyncIterator[AsyncPostgresSav
         psycopg_conninfo(database_url),
         max_size=10,
         open=False,
+        check=AsyncConnectionPool.check_connection,
         kwargs={
             "autocommit": True,
             "prepare_threshold": 0,
