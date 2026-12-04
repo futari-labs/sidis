@@ -46,12 +46,26 @@ def test_guard_reads_the_env_file_and_ignores_name_case(tmp_path: Path) -> None:
     assert "TEST_GATEWAY_HANDLER_DELAY" in str(exited.value)
 
 
+ENTRY_POINTS = {
+    "module": [sys.executable, "-m", "sidis", "run"],
+    "console-script": [str(Path(sys.executable).parent / "sidis"), "run"],
+}
+
+
+@pytest.mark.parametrize("source", ["environment", "dotenv"])
+@pytest.mark.parametrize("entry", ENTRY_POINTS)
 @pytest.mark.parametrize("name", TEST_ONLY_SETTINGS)
-def test_startup_exits_non_zero_naming_the_setting(name: str, tmp_path: Path) -> None:
+def test_startup_exits_non_zero_naming_the_setting(
+    name: str, entry: str, source: str, tmp_path: Path
+) -> None:
     env = {k: v for k, v in os.environ.items() if k not in (*TEST_ONLY_SETTINGS, LIVE_RUN_ENV_VAR)}
-    env.update({name: "true", "TELEGRAM_BOT_TOKEN": "123456:TEST", "LOG_PEPPER": "x"})
+    env.update({"TELEGRAM_BOT_TOKEN": "123456:TEST", "LOG_PEPPER": "x"})
+    if source == "environment":
+        env[name] = "1"
+    else:
+        (tmp_path / ".env").write_text(f"{name}=1\n")
     done = subprocess.run(
-        [sys.executable, "-m", "sidis"],
+        ENTRY_POINTS[entry],
         env=env,
         cwd=tmp_path,
         capture_output=True,
@@ -66,5 +80,5 @@ def test_no_shipped_config_sets_a_test_only_setting() -> None:
     launchd = [p for p in (ROOT / "ops" / "launchd").glob("*") if p.is_file()]
     for path in [ROOT / ".env.example", *launchd]:
         text = path.read_text().upper()
-        for name in TEST_ONLY_SETTINGS:
+        for name in (*TEST_ONLY_SETTINGS, LIVE_RUN_ENV_VAR):
             assert name not in text, f"{path} sets {name}"

@@ -1,11 +1,16 @@
 import asyncio
 import logging
+import subprocess
+import sys
+import textwrap
 from collections.abc import Iterator
 from contextlib import contextmanager
 
 import psycopg
 import pytest
 import redis.asyncio as aioredis
+from aiogram.exceptions import TelegramRetryAfter
+from aiogram.methods import SendMessage
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -139,3 +144,81 @@ def test_install_is_idempotent_and_uninstall_restores() -> None:
     assert logging.getLogRecordFactory() is during
     logsafe.uninstall()
     assert logging.getLogRecordFactory() is before
+
+
+CHAT_ID = 10000000000042
+
+
+def test_telegram_retry_after_logs_class_and_message_without_the_chat_id(
+    caplog: pytest.LogCaptureFixture, filtered: bool
+) -> None:
+    method = SendMessage(chat_id=CHAT_ID, text="hello")
+    error = TelegramRetryAfter(
+        method, f"Flood control exceeded on method 'SendMessage' in chat {CHAT_ID}", 7
+    )
+    caplog.set_level(logging.DEBUG)
+    try:
+        raise error
+    except TelegramRetryAfter:
+        logging.getLogger("probe").warning("send failed: %s", error, exc_info=True)
+        logging.getLogger("probe").exception("send failed again")
+    assert "send failed" in caplog.text
+    if filtered:
+        assert str(CHAT_ID) not in caplog.text
+        assert "TelegramRetryAfter" in caplog.text
+        assert "Retry in 7 seconds" in caplog.text
+    else:
+        assert str(CHAT_ID) in caplog.text
+
+
+def run_raising(body: str, *, hooked: bool) -> str:
+    code = "from sidis import logsafe\n"
+    code += "logsafe.install()\n" if hooked else ""
+    code += textwrap.dedent(body)
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    assert done.returncode != 0
+    return done.stderr
+
+
+@pytest.mark.parametrize("hooked", [True, False], ids=["hook", "control-no-hook"])
+def test_uncaught_database_error_prints_no_detail_to_stderr(hooked: bool) -> None:
+    stderr = run_raising(
+        f"""
+        import psycopg
+        from sqlalchemy.exc import IntegrityError
+        orig = psycopg.errors.UniqueViolation(
+            "duplicate\\nDETAIL:  Key (telegram_user_id)=({CHAT_ID}) already exists."
+        )
+        raise IntegrityError("INSERT INTO x", {{}}, orig)
+        """,
+        hooked=hooked,
+    )
+    if hooked:
+        assert str(CHAT_ID) not in stderr
+        assert "IntegrityError" in stderr
+    else:
+        assert str(CHAT_ID) in stderr
+
+
+def test_uncaught_telegram_error_prints_no_chat_id_and_other_errors_pass_through() -> None:
+    stderr = run_raising(
+        f"""
+        from aiogram.exceptions import TelegramRetryAfter
+        from aiogram.methods import SendMessage
+        raise TelegramRetryAfter(SendMessage(chat_id={CHAT_ID}, text="x"), "in chat {CHAT_ID}", 3)
+        """,
+        hooked=True,
+    )
+    assert str(CHAT_ID) not in stderr
+    assert "TelegramRetryAfter" in stderr
+    assert "ValueError: plain 123456789" in run_raising(
+        "raise ValueError('plain 123456789')", hooked=True
+    )
+
+
+def test_install_and_uninstall_restore_the_excepthook() -> None:
+    before = sys.excepthook
+    logsafe.install()
+    assert sys.excepthook is not before
+    logsafe.uninstall()
+    assert sys.excepthook is before
