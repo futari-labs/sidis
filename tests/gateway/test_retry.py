@@ -1,0 +1,252 @@
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
+
+import pytest
+import redis.asyncio as aioredis
+
+from sidis.crashpoints import FAIL_TURN_ENV_VAR, turn_fault
+from sidis.gateway.inbox import Inbox, InboxEntry
+from sidis.gateway.recovery import Complete, Resume, Start, ThreadView, reply_pending
+from sidis.gateway.turns import TurnRunner
+from sidis.gateway.workers import Workers
+from tests.conftest import REDIS_PREFIX
+from tests.gateway.test_failure_logging import SECRET_TEXT
+from tests.graph.conftest import Harness, harness  # noqa: F401
+
+REAL_SLEEP = asyncio.sleep
+FAST = (0.0, 0.0, 0.0)
+TEXT_ENTRY = "2026-01-01T00:00:00+00:00"
+
+
+def entry(update_id: int, text: str = "hi") -> InboxEntry:
+    return InboxEntry(update_id, text, TEXT_ENTRY)
+
+
+async def until(condition: Callable[[], Awaitable[bool]], seconds: float = 5.0) -> None:
+    async with asyncio.timeout(seconds):
+        while not await condition():  # noqa: ASYNC110
+            await REAL_SLEEP(0.01)
+
+
+class Turns:
+    """A run_turn that raises for the first `failures` calls on each update, then acks."""
+
+    def __init__(self, inbox: Inbox, failures: int) -> None:
+        self.inbox = inbox
+        self.failures = failures
+        self.calls: list[int] = []
+
+    async def __call__(self, learner_key: str, item: InboxEntry) -> None:
+        self.calls.append(item.update_id)
+        if self.calls.count(item.update_id) <= self.failures:
+            raise RuntimeError(SECRET_TEXT)
+        await self.inbox.ack(learner_key, item.update_id)
+
+
+async def inbox_empty(inbox: Inbox) -> bool:
+    return await inbox.learners() == []
+
+
+@pytest.mark.parametrize(
+    ("failures", "calls", "abandoned"),
+    [(0, 1, False), (1, 2, False), (2, 3, False), (3, 4, False), (4, 4, True), (99, 4, True)],
+    ids=["ok-1", "ok-2", "ok-3", "ok-4", "fail-all-4", "always-fails"],
+)
+async def test_retry_policy_table(
+    redis_client: aioredis.Redis,
+    caplog: pytest.LogCaptureFixture,
+    failures: int,
+    calls: int,
+    abandoned: bool,
+) -> None:
+    inbox = Inbox(redis_client, REDIS_PREFIX)
+    turns = Turns(inbox, failures)
+    workers = Workers(inbox, turns, 1, FAST)
+    await inbox.receive("syn_a", entry(1, SECRET_TEXT))
+    caplog.set_level(logging.INFO)
+    try:
+        workers.notify("syn_a")
+        await until(lambda: inbox_empty(inbox))
+    finally:
+        await workers.close()
+    assert len(turns.calls) == calls
+    lines = [r.getMessage() for r in caplog.records if "turn abandoned" in r.getMessage()]
+    assert len(lines) == (1 if abandoned else 0)
+    if abandoned:
+        assert lines[0] == (
+            "turn abandoned learner=syn_a update_id=1 attempts=4 error=RuntimeError"
+        )
+    assert SECRET_TEXT not in "\n".join(r.getMessage() for r in caplog.records)
+    assert await inbox.attempts(1) == 0
+
+
+async def test_backoff_delays_come_from_the_config_values(
+    redis_client: aioredis.Redis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inbox = Inbox(redis_client, REDIS_PREFIX)
+    sleeps: list[float] = []
+
+    async def record(delay: float) -> None:
+        sleeps.append(delay)
+        await REAL_SLEEP(0)
+
+    monkeypatch.setattr("sidis.gateway.workers.asyncio.sleep", record)
+    workers = Workers(inbox, Turns(inbox, 99), 1, (1.0, 2.0, 4.0))
+    await inbox.receive("syn_a", entry(1))
+    try:
+        workers.notify("syn_a")
+        await until(lambda: inbox_empty(inbox))
+    finally:
+        await workers.close()
+    assert sleeps == [1.0, 2.0, 4.0]
+
+
+async def test_attempt_count_survives_a_restart(redis_client: aioredis.Redis) -> None:
+    inbox = Inbox(redis_client, REDIS_PREFIX)
+    await inbox.receive("syn_a", entry(1))
+    await inbox.begin_attempt(1)
+    await inbox.begin_attempt(1)
+    assert 0 < await redis_client.ttl(f"{REDIS_PREFIX}attempts:1") <= 24 * 3600
+    restarted = Inbox(redis_client, REDIS_PREFIX)
+    turns = Turns(restarted, 99)
+    workers = Workers(restarted, turns, 1, FAST)
+    try:
+        workers.notify("syn_a")
+        await until(lambda: inbox_empty(restarted))
+    finally:
+        await workers.close()
+    assert len(turns.calls) == 2
+
+
+async def test_later_messages_wait_behind_a_retrying_turn(redis_client: aioredis.Redis) -> None:
+    inbox = Inbox(redis_client, REDIS_PREFIX)
+    turns = Turns(inbox, 0)
+    original = turns.__call__
+
+    async def first_fails_twice(learner_key: str, item: InboxEntry) -> None:
+        if item.update_id == 1 and turns.calls.count(1) < 2:
+            turns.calls.append(1)
+            raise RuntimeError("transient")
+        await original(learner_key, item)
+
+    workers = Workers(inbox, first_fails_twice, 1, FAST)
+    await inbox.receive("syn_a", entry(1))
+    await inbox.receive("syn_a", entry(2))
+    try:
+        workers.notify("syn_a")
+        await until(lambda: inbox_empty(inbox))
+    finally:
+        await workers.close()
+    assert turns.calls == [1, 1, 1, 2]
+
+
+class HeadFailsOnce(Inbox):
+    failed = False
+
+    async def head(self, learner_key: str) -> InboxEntry | None:
+        if not self.failed:
+            self.failed = True
+            raise aioredis.ConnectionError("injected")
+        return await super().head(learner_key)
+
+
+async def test_redis_error_in_head_does_not_end_the_worker(
+    redis_client: aioredis.Redis,
+) -> None:
+    inbox = HeadFailsOnce(redis_client, REDIS_PREFIX)
+    turns = Turns(inbox, 0)
+    workers = Workers(inbox, turns, 1, FAST, error_backoff=0.01)
+    await inbox.receive("syn_a", entry(1))
+    try:
+        workers.notify("syn_a")
+        await until(lambda: inbox_empty(inbox))
+        await inbox.receive("syn_a", entry(2))
+        workers.notify("syn_a")
+        await until(lambda: inbox_empty(inbox))
+    finally:
+        await workers.close()
+    assert turns.calls == [1, 2]
+
+
+async def test_notify_restarts_a_dead_worker(redis_client: aioredis.Redis) -> None:
+    inbox = Inbox(redis_client, REDIS_PREFIX)
+    turns = Turns(inbox, 0)
+    workers = Workers(inbox, turns, 1, FAST)
+    workers.notify("syn_a")
+    dead = workers._tasks["syn_a"]
+    dead.cancel()
+    await asyncio.gather(dead, return_exceptions=True)
+    await inbox.receive("syn_a", entry(1))
+    try:
+        workers.notify("syn_a")
+        await until(lambda: inbox_empty(inbox))
+    finally:
+        await workers.close()
+    assert turns.calls == [1]
+
+
+@pytest.mark.parametrize(
+    ("decision", "state", "pending"),
+    [
+        (Start(), None, True),
+        (Start(), ThreadView(4, ()), True),
+        (Resume(), ThreadView(5, ("teacher",)), True),
+        (Resume(), ThreadView(5, ("send",)), True),
+        (Resume(), ThreadView(5, ("commit",)), False),
+        (Complete(), ThreadView(5, ()), False),
+    ],
+    ids=["start", "start-after-earlier", "resume-teacher", "resume-send", "resume-commit", "done"],
+)
+def test_reply_pending_table(
+    decision: Start | Resume | Complete, state: ThreadView | None, pending: bool
+) -> None:
+    assert reply_pending(decision, state) is pending
+
+
+@pytest.mark.parametrize(
+    ("spec", "update_id", "attempt", "raises"),
+    [
+        (None, 1, 1, False),
+        ("1:2", 1, 1, True),
+        ("1:2", 1, 2, True),
+        ("1:2", 1, 3, False),
+        ("1:2", 2, 1, False),
+    ],
+)
+def test_turn_fault_hook(
+    monkeypatch: pytest.MonkeyPatch, spec: str | None, update_id: int, attempt: int, raises: bool
+) -> None:
+    if spec is None:
+        monkeypatch.delenv(FAIL_TURN_ENV_VAR, raising=False)
+    else:
+        monkeypatch.setenv(FAIL_TURN_ENV_VAR, spec)
+    if raises:
+        with pytest.raises(RuntimeError):
+            turn_fault(update_id, attempt)
+    else:
+        turn_fault(update_id, attempt)
+
+
+async def test_startup_recovery_types_before_an_unsent_reply_only(
+    harness: Harness,  # noqa: F811
+    redis_client: aioredis.Redis,
+) -> None:
+    inbox = Inbox(redis_client, REDIS_PREFIX)
+    learner_key = harness.learner.learner_key
+    typed: list[str] = []
+
+    async def typing(key: str) -> None:
+        typed.append(key)
+
+    runner = TurnRunner(harness.graph, inbox, typing)
+    await inbox.receive(learner_key, entry(1))
+    await runner.run(learner_key, entry(1), origin="worker")
+    assert typed == []
+    await inbox.receive(learner_key, entry(2))
+    await runner.run(learner_key, entry(2), origin="startup")
+    assert typed == [learner_key]
+    await inbox.receive(learner_key, entry(3))
+    await harness.run_turn(3, "three")
+    await runner.run(learner_key, entry(3), origin="startup")
+    assert typed == [learner_key]

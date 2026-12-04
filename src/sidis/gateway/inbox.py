@@ -23,6 +23,7 @@ end
 if redis.call('LLEN', KEYS[1]) == 0 then
   redis.call('SREM', KEYS[2], ARGV[1])
 end
+redis.call('DEL', KEYS[3])
 return 1
 """
 
