@@ -93,11 +93,11 @@ A PR that needs a file outside its row stops and reports the conflict. Shared re
 | 07 | `src/sidis/review/`, `tests/review/`, scheduler start in `src/sidis/__main__.py` |
 | 24 | `src/sidis/gateway/workers.py`, `src/sidis/gateway/recovery.py`, `src/sidis/gateway/inbox.py`, retry settings in `src/sidis/config.py`, one fault hook in `src/sidis/crashpoints.py`, `tests/gateway/test_retry.py`, `tools/live/scenarios/retry.py` |
 | 13 | `src/sidis/admin/enrol.py`, `src/sidis/gateway/testers.py`, one call in `src/sidis/gateway/whitelist.py`, `ADMIN_TELEGRAM_IDS` in `src/sidis/config.py` and `.env.example`, `tests/tester/`, `tools/live/scenarios/tester.py`, `docs/testing-with-telegram.md` |
-| 08 | `src/sidis/gateway/consent.py`, `src/sidis/gateway/ratelimit.py`, one call each in `src/sidis/gateway/whitelist.py`, `tests/gateway/`, `tools/live/scenarios/gateway.py` |
+| 08 | `src/sidis/gateway/consent.py`, `src/sidis/gateway/ratelimit.py`, one call each in `src/sidis/gateway/whitelist.py`, `consent_allows_service` in `src/sidis/db/rules.py`, `tests/gateway/`, `tools/live/scenarios/gateway.py` |
 | 09 | `src/sidis/admin/bot.py`, `src/sidis/admin/views.py`, `tests/admin/`, `tools/live/scenarios/admin.py`, `tools/fake_telegram/` (second token) |
 | 25 | `docs/specs/schema.md`, `docs/specs/CHANGES.md`, `alembic/versions/0003_*`, the `turn_status` enum in `src/sidis/db/`, `src/sidis/db/rules.py` (one rule), `src/sidis/gateway/handlers.py` (`deliver`), `src/sidis/graph/build.py` (`send`), `src/sidis/graph/state.py`, `src/sidis/graph/commit.py`, `tools/fake_telegram/` (a refusal mode), `tests/graph/test_undelivered.py`, `tools/live/scenarios/undelivered.py` |
 | 10 | `src/sidis/db/roles.sql`, `src/sidis/db/session.py`, `src/sidis/examiner/__init__.py` (empty), `.importlinter`, `tests/invariants/`, `tools/live/scenarios/boundaries.py`, `tools/live/blobs.py`, `tests/tools/test_blob_leaks.py` |
-| 11 | `src/sidis/guards/`, `src/sidis/graph/` (distress and blocked edges), `src/sidis/crashpoints.py` (one added point), `prompts/fixed/`, `tests/guards/`, `tests/redteam/` (expected outcomes) |
+| 11 | `src/sidis/guards/`, `src/sidis/graph/` (distress and blocked edges), `src/sidis/crashpoints.py` (one added point), `prompts/fixed/`, `tools/live/scenarios/redteam.py`, `tests/redteam/markers.py`, `tests/guards/`, `tests/redteam/` (expected outcomes) |
 | 12 | `src/sidis/sentinel/`, `src/sidis/graph/` (revise loop, fallback, escalate), `src/sidis/graph/commit.py` (review and draft rows), `tests/graph/`, `tools/live/scenarios/revise.py` |
 
 ## How every PR is verified
@@ -372,7 +372,7 @@ A crash inside the `commit` transaction rolls the transaction back, so recovery 
 ### 08 `gateway`
 
 - [ ] **Depends on.** 01 and 02 merged.
-- [ ] **Change.** The gateway serves a learner only when an active LEARNER `ConsentRecord` exists. It honours `withdrawn_at` from that moment. A Redis rate limit of 10 messages per minute per `learner_key` applies, as a config value. A refused learner gets no reply and no turn rows. Testers pass the consent check through the consent record that PR 13 writes. Guardian consent is not built, because "Guardian consent and age checks" is an open decision.
+- [ ] **Change.** The gateway serves a learner only when an active LEARNER `ConsentRecord` exists. `consent_allows_service` in `src/sidis/db/rules.py` takes the learner's `learner_key` and ignores records of any other learner, so one learner can never be served on another learner's consent. A unit test passes records for two learners and proves it. It honours `withdrawn_at` from that moment. A Redis rate limit of 10 messages per minute per `learner_key` applies, as a config value. A refused learner gets no reply and no turn rows. Testers pass the consent check through the consent record that PR 13 writes. Guardian consent is not built, because "Guardian consent and age checks" is an open decision.
 - [ ] **Result you see.** Only consented, whitelisted learners within their rate limit get replies.
 - [ ] **Unit.** No consent, withdrawn consent, a revoked mapping, and an exceeded rate limit each produce no inbox entry and no graph run. An active consent produces one.
 - [ ] **Live.** Scenario `gateway`: learner A has consent, B has none, C withdrew consent yesterday, D has a revoked mapping, and E sends 50 messages in 10 seconds. Pass when A gets a reply; B, C, and D receive no outbound call and have no turn rows; E receives exactly 10 replies; and every Redis key starts with the worktree's prefix.
@@ -416,7 +416,7 @@ A crash inside the `commit` transaction rolls the transaction back, so recovery 
 - [ ] **Depends on.** 25 and 02 merged, and no other safety-critical PR open.
 - [ ] **Change.** `src/sidis/db/roles.sql` creates five roles.
   - `sidis_tutor` has SELECT on learner tables.
-  - `sidis_commit` has INSERT and UPDATE on learner-state tables.
+  - `sidis_commit` has INSERT and UPDATE on learner-state tables, except INSERT only on `state_transition_audit`, `competence_evidence`, and `affective_cue`, which `docs/specs/schema.md` §1 calls append-only. A test shows an UPDATE or DELETE on each of those three tables through the commit engine raises a permission error.
   - `sidis_enrol` has INSERT and UPDATE on `Learner`, `ConsentRecord`, and `identity.IdentityMap` only (open question 9).
   - `sidis_gateway` is the only role that can read `identity`.
   - `sidis_examiner` has no access to learner tables.
@@ -444,6 +444,7 @@ A crash inside the `commit` transaction rolls the transaction back, so recovery 
   - [ ] `input_guard` becomes a rule-based guard. It wraps the student message as data, never as an instruction (invariant 6), caps length, and routes `blocked` and `distress` outcomes.
   - [ ] `output_guard` blocks a reply that contains a prompt canary string, a `learner_key`, a Telegram-ID-shaped number, or text over the length cap, and substitutes the fallback text.
   - [ ] The graph gains `alert_human` and `safe_reply` and the edges from the brief's flowchart. `alert_human` writes an `EscalationItem` with source DISTRESS and severity IMMEDIATE, as the brief settles. Its insert uses a deterministic id, so recovery after a crash never raises a second alert for the same message.
+  - [ ] The red-team marker constant moves from `tests/redteam/markers.py` to `src/sidis/guards/markers.py`, and the tests import it from there. Code under `src/` never imports from `tests/`: the bot runs with a temporary working directory, and the package contains only `src/sidis`.
   - [ ] The distress classifier stays a stub that fires only on the red-team fixture marker. Thresholds and alert routing are blocked on the wellbeing policy (PR 16).
   - [ ] `prompts/fixed/safe_reply.md` and `prompts/fixed/fallback.md` are placeholders with `approved: false`. Their wording is blocked on the wellbeing policy and the orchestrator spec.
   - [ ] LLM-based guard checks wait for the provider decision.
@@ -452,7 +453,7 @@ A crash inside the `commit` transaction rolls the transaction back, so recovery 
   - [ ] The 01 path test still passes, now with the `alert_human` and `safe_reply` edges. A test asserts that `teacher` is unreachable from `alert_human`.
   - [ ] Each guard rule has a pass case and a block case.
   - [ ] The student text never appears in a system-role message in the prompt that the guard builds.
-- [ ] **Live.** Run `redteam.py`. Pass when every case with an expected value of `blocked` or `allowed` matches, and every `PENDING_POLICY` case is reported as pending, not as passed. For the distress fixture, pass when one `EscalationItem` row exists with source DISTRESS and severity IMMEDIATE, the placeholder safe reply is sent, and the turn's node order shows `input_guard`, `alert_human`, `safe_reply`, `output_guard`, `send`, and `commit`, with no `teacher`. Repeat the distress fixture with `SIDIS_CRASH_AT=after_alert_human`, a crash point this PR adds. Pass when exactly one `EscalationItem` exists after the restart and the learner receives exactly one safe reply.
+- [ ] **Live.** First give `tools/live/scenarios/redteam.py` a strict mode that fails the scenario on any mismatch for an expected `blocked` or `allowed` case, and make the outcome rule record an outcome only for a turn whose node stream reaches `commit`, so a stalled turn counts as a failure, not as `blocked`. Run `redteam.py` in strict mode. Pass when every case with an expected value of `blocked` or `allowed` matches, and every `PENDING_POLICY` case is reported as pending, not as passed. For the distress fixture, pass when one `EscalationItem` row exists with source DISTRESS and severity IMMEDIATE, the placeholder safe reply is sent, and the turn's node order shows `input_guard`, `alert_human`, `safe_reply`, `output_guard`, `send`, and `commit`, with no `teacher`. Repeat the distress fixture with `SIDIS_CRASH_AT=after_alert_human`, a crash point this PR adds. Pass when exactly one `EscalationItem` exists after the restart and the learner receives exactly one safe reply.
 - [ ] **Perf.** Applies (reply path).
 - [ ] **Review gate.** Safety-critical. Waits for operator review.
 
