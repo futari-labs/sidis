@@ -7,6 +7,7 @@ from sqlalchemy import (
     JSON,
     BigInteger,
     Boolean,
+    CheckConstraint,
     DateTime,
     Enum,
     ForeignKey,
@@ -107,8 +108,29 @@ class Session(Base):
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+NONINSTRUCTIONAL_CATEGORIES = frozenset(
+    {
+        TurnCategory.SOCIAL_RAPPORT,
+        TurnCategory.ADMIN,
+        TurnCategory.TECHNICAL,
+        TurnCategory.SECURITY,
+    }
+)
+_NONINSTRUCTIONAL_SQL = ", ".join(f"'{c}'" for c in sorted(NONINSTRUCTIONAL_CATEGORIES))
+
+
 class ConversationTurn(Base):
     __tablename__ = "conversation_turn"
+    __table_args__ = (
+        CheckConstraint(
+            "NOT pedagogically_relevant OR turn_status = 'DELIVERED'",
+            name="ck_turn_relevant_only_if_delivered",
+        ),
+        CheckConstraint(
+            f"NOT pedagogically_relevant OR turn_category NOT IN ({_NONINSTRUCTIONAL_SQL})",
+            name="ck_turn_relevant_only_if_instructional",
+        ),
+    )
 
     turn_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
     session_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("session.session_id"))
@@ -122,8 +144,17 @@ class ConversationTurn(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+REVISION_LIMIT = 2
+
+
 class SentinelReview(Base):
     __tablename__ = "sentinel_review"
+    __table_args__ = (
+        CheckConstraint(
+            f"revision_number BETWEEN 0 AND {REVISION_LIMIT}",
+            name="ck_review_revision_within_limit",
+        ),
+    )
 
     review_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
     proposed_turn_id: Mapped[uuid.UUID | None] = mapped_column(
