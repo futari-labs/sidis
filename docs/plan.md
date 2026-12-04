@@ -131,15 +131,18 @@ The operator answered the first draft's open questions 1 to 7 on 2026-12-04.
 1. **Revise limit.** Follow the specs. A turn's drafts are reviewed with `revision_number` 0, 1, and 2. A REVISE on draft 2 sends the fallback, so the fallback follows three REVISE verdicts. `docs/brief.md` now says the same.
 2. **Severity of a Sentinel ESCALATE item.** DIGEST.
 3. **ESCALATE flow.** Wire the brief's flowchart, where `escalate` goes to `fallback`. PR 14 rewires it if the orchestrator spec chooses `interrupt()`.
-4. **Raw conversation text.** A `raw` Postgres schema with its own role, synthetic learners and testers only. The storage decision in the brief may move it. In-flight message text also sits in the Redis inbox until its turn commits, as PR 01 describes.
+4. **Raw conversation text.** A `raw` Postgres schema with its own role, synthetic learners and testers only. The storage decision in the brief may move it. In-flight message text also sits in the Redis inbox until its turn commits, as PR 01 describes. Because PR 04 turns on Redis persistence, that text is also written to the Redis append-only file on disk until Redis compacts the file.
 5. **The slice's audit row.** The slice writes `ConversationTurn` rows and a `SentinelReview` row. `StateTransitionAudit` rows start in PR 14.
 6. **What a refused learner sees.** No reply, and a hashed log line.
 7. **Rate limit values.** 10 messages per minute per learner, as a config value.
 
+The operator decided question 9 on 2026-12-04, when execution started.
+
+9. **Who writes the enrolment tables.** The header of `docs/specs/schema.md` says that only the `commit` node writes its tables, and those include `Learner`, `ConsentRecord`, and `IdentityMap`. Enrolment is a researcher action outside any turn, and `ConsentRecord.recorded_by` names a researcher. `src/sidis/admin/enrol.py` writes those three tables under its own `sidis_enrol` DB role, and `commit` writes every other learner table. The invariant-2 test in PR 10 names exactly these two writers.
+
 ## Open questions
 
 8. **Approved curriculum content and rubrics.** The specs require subject-expert-approved resources and 0 to 3 rubric anchors. The brief's open-decisions table does not list them, but 17, 18, and 20 cannot start without them.
-9. **Who writes the enrolment tables.** The header of `docs/specs/schema.md` says that only the `commit` node writes its tables, and those include `Learner`, `ConsentRecord`, and `IdentityMap`. Enrolment is a researcher action outside any turn, and `ConsentRecord.recorded_by` names a researcher. Default: `src/sidis/admin/enrol.py` writes those three tables under its own `sidis_enrol` DB role, and `commit` writes every other learner table. The invariant-2 test in PR 10 names exactly these two writers. PRs 01 and 13 use this default.
 
 ## PR sections
 
@@ -251,10 +254,16 @@ A crash inside the `commit` transaction rolls the transaction back, so recovery 
 ### 04 `ops`
 
 - [ ] **Depends on.** 01 merged.
-- [ ] **Change.** `scripts/setup.sh` installs `postgresql@17`, `pgvector`, and `redis` with Homebrew, starts them with `brew services`, creates the database, schemas, and extensions, and runs `uv sync` and Alembic. It installs `ops/redis/sidis.conf`, which sets `appendonly yes` and `appendfsync everysec` so that the inbox survives a Redis restart. A rerun changes nothing. `ops/launchd/dev.sidis.plist.template` sets RunAtLoad and KeepAlive. `scripts/deploy.sh` runs `git pull`, `uv sync`, `alembic upgrade head`, and `launchctl kickstart -k`. `docs/ops.md` is the how-to for the operator. No step deploys anything. The operator runs `deploy.sh` by hand on the Mac mini. On this development Mac, Postgres 17.11 is installed but not running, and Redis is not installed, so `setup.sh` must handle both cases.
+- [ ] **Change.** `scripts/setup.sh` installs `postgresql@17`, `pgvector`, and `redis` with Homebrew, starts them with `brew services`, creates the database, schemas, and extensions, and runs `uv sync` and Alembic. It installs `ops/redis/sidis.conf` and points the Homebrew Redis service at it. The file turns on persistence, because the inbox holds message text that must survive a Redis restart.
+  - `appendonly yes` and `appendfsync everysec` write every inbox change to the append-only file and flush it to disk once a second.
+  - `bind 127.0.0.1` and `protected-mode yes` keep Redis off the network, because the Mac mini opens no inbound ports.
+  - The Redis data directory is owned by the service user with mode `0700`, because the append-only file holds message text at rest.
+  - `auto-aof-rewrite-percentage 100` and `auto-aof-rewrite-min-size 16mb` make Redis compact the file, so the text of inbox entries that were removed after commit does not stay on disk indefinitely.
+
+  A rerun changes nothing. `ops/launchd/dev.sidis.plist.template` sets RunAtLoad and KeepAlive. `scripts/deploy.sh` runs `git pull`, `uv sync`, `alembic upgrade head`, and `launchctl kickstart -k`. `docs/ops.md` is the how-to for the operator. No step deploys anything. The operator runs `deploy.sh` by hand on the Mac mini. On this development Mac, Postgres 17.11 is installed but not running, and Redis is not installed, so `setup.sh` must handle both cases.
 - [ ] **Result you see.** One command prepares a fresh Mac, and launchd restarts the bot after a crash.
 - [ ] **Unit.** `shellcheck` passes on `scripts/`. `plutil -lint` passes on the rendered plist.
-- [ ] **Live.** On the development Mac, run `setup.sh` against a fresh database name, then run it again. Pass when the second run exits 0 and reports no changes, and `redis-cli CONFIG GET appendonly` returns `yes`. Bootstrap the plist under the test label `dev.sidis.test` with the fake Telegram server. Pass when `slice_happy` passes. Send SIGKILL to the bot while the fake server holds an unconfirmed update. Pass when launchd restarts the bot within 10 seconds and the learner gets exactly one reply. Restart Redis with `brew services restart redis` while a turn sits in the inbox. Pass when the turn still completes after the bot restarts. Boot out the test label afterwards.
+- [ ] **Live.** On the development Mac, run `setup.sh` against a fresh database name, then run it again. Pass when the second run exits 0 and reports no changes, `redis-cli CONFIG GET appendonly` returns `yes`, `redis-cli CONFIG GET appendfsync` returns `everysec`, `redis-cli CONFIG GET bind` returns only `127.0.0.1`, and `stat -f %Lp` on the Redis data directory prints `700`. Bootstrap the plist under the test label `dev.sidis.test` with the fake Telegram server. Pass when `slice_happy` passes. Send SIGKILL to the bot while the fake server holds an unconfirmed update. Pass when launchd restarts the bot within 10 seconds and the learner gets exactly one reply. Restart Redis with `brew services restart redis` while a turn sits in the inbox. Pass when the turn still completes after the bot restarts. Boot out the test label afterwards.
 - [ ] **Perf.** n/a. Not on the reply path.
 - [ ] **Review gate.** None beyond merge.
 
