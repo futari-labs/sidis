@@ -19,6 +19,7 @@ def test_registry_holds_every_known_test_only_setting() -> None:
         "TEST_GATEWAY_HANDLE_AS_TASKS",
         "TEST_GATEWAY_HANDLER_DELAY",
         "TEST_HOLD_DELIVERY_FOR",
+        "TEST_HOLD_BEFORE_SEND",
     ):
         assert name in TEST_ONLY_SETTINGS
 

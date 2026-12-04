@@ -3,7 +3,7 @@ from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-Deliver = Callable[[str, str], Awaitable[None]]
+Deliver = Callable[[str, str], Awaitable[bool]]
 
 
 @dataclass(frozen=True)
