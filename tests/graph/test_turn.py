@@ -4,6 +4,7 @@ import psycopg
 import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
+from tools.live.blobs import checkpoint_blob_leaks
 
 from sidis.db.models import (
     ConversationTurn,
@@ -122,6 +123,10 @@ async def test_no_telegram_id_in_logs_or_checkpoints(
             "WHERE schemaname NOT IN ('identity', 'pg_catalog', 'information_schema')"
         ).fetchall()
         assert any(schema == "langgraph" for schema, _ in tables)
+        blob_leaks = checkpoint_blob_leaks(
+            lambda sql: conn.execute(sql).fetchall(), [harness.learner.telegram_user_id]
+        )
+        assert blob_leaks == []
         for schema, table in tables:
             hits = conn.execute(
                 f'SELECT count(*) FROM "{schema}"."{table}" t WHERE t::text LIKE %s',

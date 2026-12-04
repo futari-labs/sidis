@@ -1,6 +1,7 @@
 import re
 
 from tools.fake_telegram.server import Call
+from tools.live.blobs import checkpoint_blob_leaks
 from tools.live.env import Check, LiveEnv
 
 NODE_LINE = re.compile(r"node=(\w+) learner=(\S+) update_id=(\d+)")
@@ -64,10 +65,17 @@ def tables_outside_identity(env: LiveEnv) -> list[tuple[str, str]]:
     return [(schema, table) for schema, table in rows]
 
 
-async def telegram_id_leaks(env: LiveEnv, telegram_ids: list[int]) -> list[str]:
+async def telegram_id_leaks(
+    env: LiveEnv, telegram_ids: list[int], redis_text: str | None = None
+) -> list[str]:
+    """Scan logs, Redis, tables and decoded checkpoint blobs.
+
+    Pass `redis_text` taken while an inbox entry was present to cover inbox values.
+    """
     leaks: list[str] = []
     log_text = env.log_text()
-    redis_text = await env.redis_dump()
+    if redis_text is None:
+        redis_text = await env.redis_dump()
     for tg_id in map(str, telegram_ids):
         if tg_id in log_text:
             leaks.append(f"{tg_id} in bot log")
@@ -80,6 +88,7 @@ async def telegram_id_leaks(env: LiveEnv, telegram_ids: list[int]) -> list[str]:
             )[0][0]
             if hits:
                 leaks.append(f"{tg_id} in {schema}.{table}")
+    leaks.extend(checkpoint_blob_leaks(lambda sql: env.query(sql), telegram_ids))
     return leaks
 
 

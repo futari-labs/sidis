@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import suppress
 
 from sidis.admin.enrol import SYNTHETIC_TELEGRAM_IDS
 from sidis.sentinel.stub import REVISE_MARKER
@@ -14,10 +15,20 @@ from tools.live.checks import (
     turn_counts,
     typing_precedes_each_send,
 )
-from tools.live.env import Check, live_env
+from tools.live.env import Check, LiveEnv, live_env
 from tools.live.registry import scenario
 
 SETTLE_SECONDS = 1.0
+SAMPLE_SECONDS = 0.002
+
+
+async def sample_redis(env: LiveEnv, seen: list[str]) -> None:
+    """Collect Redis dumps taken while an inbox entry is present, before acks delete them."""
+    while True:
+        dump = await env.redis_dump()
+        if f"{env.redis_prefix}inbox:" in dump:
+            seen.append(dump)
+        await asyncio.sleep(SAMPLE_SECONDS)
 
 
 @scenario
@@ -28,6 +39,8 @@ async def slice_happy() -> list[Check]:
         outsider = SYNTHETIC_TELEGRAM_IDS.stop - 1
         env.start_bot()
         await env.fake.wait_until(lambda: env.fake.calls_to("getUpdates"), 15)
+        inbox_dumps: list[str] = []
+        sampler = asyncio.create_task(sample_redis(env, inbox_dumps))
         a1 = env.fake.inject(a.telegram_user_id, "a one")
         a2 = env.fake.inject(a.telegram_user_id, "a two")
         b1 = env.fake.inject(b.telegram_user_id, "b one")
@@ -47,6 +60,9 @@ async def slice_happy() -> list[Check]:
             }
         )
         await asyncio.sleep(SETTLE_SECONDS)
+        sampler.cancel()
+        with suppress(asyncio.CancelledError):
+            await sampler
 
         sends = env.fake.sent_messages()
         a_id, b_id = a.telegram_user_id, b.telegram_user_id
@@ -113,9 +129,22 @@ async def slice_happy() -> list[Check]:
                 all(c.params["text"] == STUB_REPLY for c in sends),
             ),
         ]
-        leaks = await telegram_id_leaks(env, [a_id, b_id, outsider])
+        inbox_text = "\n".join(inbox_dumps)
+        redis_text = inbox_text + "\n" + await env.redis_dump()
+        leaks = await telegram_id_leaks(env, [a_id, b_id, outsider], redis_text=redis_text)
         checks.append(
-            check("no Telegram ID outside identity schema, logs or Redis", not leaks, str(leaks))
+            check(
+                "Redis was scanned while inbox entries were present",
+                len(inbox_dumps) > 0 and any(t in inbox_text for t in ("a one", "a two", "b one")),
+                f"{len(inbox_dumps)} samples",
+            )
+        )
+        checks.append(
+            check(
+                "no Telegram ID outside identity schema, in logs, Redis or checkpoint blobs",
+                not leaks,
+                str(leaks),
+            )
         )
         checks.extend(env.unexpected_crashes())
         return checks
