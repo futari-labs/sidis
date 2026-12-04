@@ -1,14 +1,17 @@
 import asyncio
-import os
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 import redis.asyncio as aioredis
 import sentry_sdk
+from aiogram.exceptions import TelegramRetryAfter
+from aiogram.methods import SendMessage
 from aiohttp import web
+from langfuse.langchain import CallbackHandler
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -25,9 +28,10 @@ from sidis.llm import (
     FakeProvider,
     LLMClient,
     LLMOutputInvalid,
+    LLMRequest,
     Message,
+    ProviderReply,
     Scripted,
-    ScriptExhausted,
 )
 from sidis.observability import (
     REDACTED,
@@ -150,14 +154,31 @@ async def test_a_new_utc_day_starts_with_no_spend(redis_client: aioredis.Redis) 
     await tomorrow.complete(ASK, Answer)
 
 
+class ProviderDown(Exception):
+    pass
+
+
+class DownProvider:
+    def estimate_cost(self, request: LLMRequest) -> Decimal:
+        return usd("0.4")
+
+    async def complete(self, request: LLMRequest) -> ProviderReply:
+        raise ProviderDown
+
+
 async def test_a_failed_provider_call_releases_its_reservation(
     redis_client: aioredis.Redis,
 ) -> None:
-    client, _ = client_with(redis_client, [], "1")
     ledger = DailyCostLedger(redis_client, PREFIX, usd("1"))
-    with pytest.raises(ScriptExhausted):
-        await client.complete(ASK, Answer)
-    assert await ledger.spent() == 0
+    earlier, _ = client_with(
+        redis_client, [Scripted(reply=Answer(text="x", score=1), cost_usd=usd("0.3"))], "1"
+    )
+    await earlier.complete(ASK, Answer)
+    before = await ledger.spent()
+    assert before == usd("0.3")
+    with pytest.raises(ProviderDown):
+        await LLMClient(DownProvider(), ledger).complete(ASK, Answer)
+    assert await ledger.spent() == before
 
 
 async def test_reply_that_does_not_match_the_model_is_rejected_but_still_billed(
@@ -266,12 +287,86 @@ async def test_sentry_event_carries_the_learner_key_and_no_telegram_id(capture: 
     assert_free_of_ids(capture)
 
 
+def retry_after() -> TelegramRetryAfter:
+    return TelegramRetryAfter(
+        method=SendMessage(chat_id=TELEGRAM_ID, text="hi"),
+        message="Too Many Requests",
+        retry_after=5,
+    )
+
+
+async def trace_failed_send(
+    capture: Capture,
+    database_url: str,
+    sessions: async_sessionmaker,
+    stock_handler: bool = False,
+) -> Capture:
+    observability = init_observability(
+        ObservabilitySettings(
+            langfuse_public_key=f"pk-test-{uuid4().hex}",
+            langfuse_secret_key="sk-test",
+            langfuse_host=capture.url,
+        )
+    )
+    assert observability.langfuse is not None
+    await seed_synthetic_chunk(sessions)
+    learner = await enrol_synthetic(sessions, telegram_user_id=TELEGRAM_ID)
+
+    async def deliver(learner_key: str, text: str) -> None:
+        raise retry_after()
+
+    callbacks = (
+        [CallbackHandler(public_key=observability.langfuse_public_key)]
+        if stock_handler
+        else observability.callbacks()
+    )
+    async with open_checkpointer(database_url) as checkpointer:
+        graph = build_graph(GraphDeps(sessions, deliver), checkpointer, callbacks)
+        with pytest.raises(TelegramRetryAfter):
+            await graph.ainvoke(
+                {"learner_key": learner.learner_key, "update_id": 1, "text": "hello"},
+                {
+                    "configurable": {"thread_id": learner.learner_key},
+                    "metadata": turn_metadata(learner.learner_key, 1),
+                },
+                durability="sync",
+            )
+    await asyncio.to_thread(observability.flush)
+    await asyncio.to_thread(observability.langfuse.shutdown)
+    return capture
+
+
+async def test_a_flood_control_error_leaves_no_chat_id_in_any_span(
+    capture: Capture, database_url: str, sessions: async_sessionmaker
+) -> None:
+    await trace_failed_send(capture, database_url, sessions)
+    errored = [span for span in capture.spans() if span.status.message]
+    assert errored
+    assert_free_of_ids(capture)
+
+
+async def test_control_the_stock_handler_leaks_the_chat_id_in_span_status(
+    capture: Capture, database_url: str, sessions: async_sessionmaker
+) -> None:
+    await trace_failed_send(capture, database_url, sessions, stock_handler=True)
+    assert str(TELEGRAM_ID).encode() in capture.all_bytes()
+
+
+async def test_spans_carry_node_names_and_not_graph_state(
+    capture: Capture, database_url: str, sessions: async_sessionmaker
+) -> None:
+    await trace_failed_send(capture, database_url, sessions)
+    data = capture.all_bytes()
+    assert b"hello" not in data
+    assert {"input_guard", "send"} <= {span.name for span in capture.spans()}
+
+
 async def test_langfuse_trace_per_turn_is_tagged_with_the_learner_key(
     capture: Capture, database_url: str, sessions: async_sessionmaker
 ) -> None:
     observability = init_observability(
         ObservabilitySettings(
-            langfuse_public_key=f"pk-test-{os.getpid()}",
+            langfuse_public_key=f"pk-test-{uuid4().hex}",
             langfuse_secret_key="sk-test",
             langfuse_host=capture.url,
         )

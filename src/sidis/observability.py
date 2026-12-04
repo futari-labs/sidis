@@ -10,7 +10,8 @@ import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
+from uuid import UUID
 
 import sentry_sdk
 from langchain_core.callbacks import BaseCallbackHandler
@@ -68,13 +69,49 @@ def scrub_sentry_event(event: Any, hint: Any) -> Any:
     return event
 
 
+class TurnTraceHandler(CallbackHandler):
+    """Traces node names, timing and status, not each node's graph state.
+
+    The state holds student text and replies, and serializing it costs CPU on the bot's one core.
+    A node error becomes a span status message, which `mask` does not cover, so it is scrubbed
+    here: aiogram renders the chat ID into its flood-control error text.
+    """
+
+    def on_chain_start(
+        self,
+        serialized: dict[str, Any] | None,
+        inputs: Any,
+        *,
+        parent_run_id: UUID | None = None,
+        tags: list[str] | None = None,
+        metadata: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        if parent_run_id is not None:
+            tags, metadata = None, None
+        return super().on_chain_start(
+            serialized, None, parent_run_id=parent_run_id, tags=tags, metadata=metadata, **kwargs
+        )
+
+    def on_chain_end(self, outputs: Any, **kwargs: Any) -> Any:
+        kwargs.pop("inputs", None)
+        return super().on_chain_end(None, **kwargs)
+
+    def _get_error_level_and_status_message(
+        self, error: BaseException
+    ) -> tuple[Literal["DEFAULT", "ERROR"], str]:
+        level, message = super()._get_error_level_and_status_message(error)
+        return level, scrub(message, numbers=True)
+
+
 @dataclass(frozen=True)
 class Observability:
     langfuse: Langfuse | None = None
+    langfuse_public_key: str = ""
     sentry_enabled: bool = False
 
     def callbacks(self) -> list[BaseCallbackHandler]:
-        return [CallbackHandler()] if self.langfuse else []
+        return [TurnTraceHandler(public_key=self.langfuse_public_key)] if self.langfuse else []
 
     def flush(self) -> None:
         if self.langfuse:
@@ -109,7 +146,7 @@ def init_observability(settings: ObservabilitySettings) -> Observability:
             base_url=settings.langfuse_host or None,
             mask=_langfuse_mask,
         )
-    return Observability(langfuse=langfuse, sentry_enabled=bool(dsn))
+    return Observability(langfuse, public_key, bool(dsn))
 
 
 def turn_metadata(learner_key: str, update_id: int) -> dict[str, Any]:
