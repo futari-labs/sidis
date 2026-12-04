@@ -14,11 +14,13 @@ from sidis.gateway.workers import Workers
 from sidis.graph.build import build_graph
 from sidis.graph.checkpoint import open_checkpointer
 from sidis.graph.deps import GraphDeps
+from sidis.observability import ObservabilitySettings, init_observability
 
 log = logging.getLogger(__name__)
 
 
 async def run(settings: Settings) -> None:
+    observability = init_observability(ObservabilitySettings())
     engine = make_engine(settings.database_url)
     sessions = make_sessions(engine)
     redis = aioredis.from_url(settings.redis_url, decode_responses=True)
@@ -37,6 +39,7 @@ async def run(settings: Settings) -> None:
                     recursion_limit=settings.recursion_limit,
                 ),
                 checkpointer,
+                observability.callbacks(),
             )
             runner = TurnRunner(graph, inbox)
             workers = Workers(inbox, runner.run, settings.max_concurrent_learners)
@@ -64,6 +67,7 @@ async def run(settings: Settings) -> None:
             finally:
                 await workers.close()
     finally:
+        observability.flush()
         await bot.session.close()
         await redis.aclose()
         await engine.dispose()

@@ -1,5 +1,7 @@
+from collections.abc import Sequence
 from typing import Any
 
+from langchain_core.callbacks import BaseCallbackHandler
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.pregel import Pregel
@@ -40,7 +42,11 @@ def wire_edges(builder: StateGraph) -> None:
     builder.add_edge("commit", END)
 
 
-def build_graph(deps: GraphDeps, checkpointer: BaseCheckpointSaver | None = None) -> Pregel:
+def build_graph(
+    deps: GraphDeps,
+    checkpointer: BaseCheckpointSaver | None = None,
+    callbacks: Sequence[BaseCallbackHandler] = (),
+) -> Pregel:
     async def send(state: TurnState) -> TurnState:
         await deps.deliver(state["learner_key"], state["reply_text"])
         crashpoint("during_send", state["update_id"])
@@ -72,4 +78,4 @@ def build_graph(deps: GraphDeps, checkpointer: BaseCheckpointSaver | None = None
         builder.add_node(name, nodes[name])
     wire_edges(builder)
     graph = builder.compile(checkpointer=checkpointer)
-    return graph.with_config(recursion_limit=deps.recursion_limit)
+    return graph.with_config(recursion_limit=deps.recursion_limit, callbacks=list(callbacks))

@@ -1,0 +1,132 @@
+"""Langfuse traces and Sentry errors. Both carry `learner_key` only.
+
+A Telegram ID, a chat ID, and the HMAC of either never reach a trace or an error event.
+Both services stay off until their keys are set, because the institutional storage question
+in docs/brief.md is open.
+"""
+
+import logging
+import re
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from typing import Any
+
+import sentry_sdk
+from langchain_core.callbacks import BaseCallbackHandler
+from langfuse import Langfuse
+from langfuse.langchain import CallbackHandler
+from pydantic import SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+from sentry_sdk.integrations.logging import LoggingIntegration
+
+REDACTED = "[redacted]"
+_DENIED_KEY = re.compile(r"telegram|chat_id|from_id|user_id|pepper|secret|bot_token", re.I)
+_HMAC_HEX = re.compile(r"\b[0-9a-fA-F]{64}\b")
+_LONG_NUMBER = re.compile(r"\d{6,}")
+
+
+class ObservabilitySettings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    sentry_dsn: SecretStr = SecretStr("")
+    langfuse_public_key: SecretStr = SecretStr("")
+    langfuse_secret_key: SecretStr = SecretStr("")
+    langfuse_host: str = ""
+
+
+def scrub(value: Any, *, numbers: bool = False) -> Any:
+    """Redact denied keys and 64-hex strings. `numbers` also redacts runs of 6+ digits."""
+    if isinstance(value, dict):
+        return {
+            key: REDACTED
+            if isinstance(key, str) and _DENIED_KEY.search(key)
+            else scrub(item, numbers=numbers)
+            for key, item in value.items()
+        }
+    if isinstance(value, list | tuple):
+        return [scrub(item, numbers=numbers) for item in value]
+    if isinstance(value, str):
+        value = _HMAC_HEX.sub(REDACTED, value)
+        return _LONG_NUMBER.sub(REDACTED, value) if numbers else value
+    return value
+
+
+def _langfuse_mask(*, data: Any, **_: Any) -> Any:
+    return scrub(data)
+
+
+def scrub_sentry_event(event: Any, hint: Any) -> Any:
+    event = scrub(event)
+    event.pop("user", None)
+    event.pop("request", None)
+    for key in ("message", "logentry"):
+        if key in event:
+            event[key] = scrub(event[key], numbers=True)
+    for exception in event.get("exception", {}).get("values", []):
+        exception["value"] = scrub(exception.get("value"), numbers=True)
+    return event
+
+
+@dataclass(frozen=True)
+class Observability:
+    langfuse: Langfuse | None = None
+    sentry_enabled: bool = False
+
+    def callbacks(self) -> list[BaseCallbackHandler]:
+        return [CallbackHandler()] if self.langfuse else []
+
+    def flush(self) -> None:
+        if self.langfuse:
+            self.langfuse.flush()
+        if self.sentry_enabled:
+            sentry_sdk.flush()
+
+
+def init_observability(settings: ObservabilitySettings) -> Observability:
+    dsn = settings.sentry_dsn.get_secret_value()
+    if dsn:
+        sentry_sdk.init(
+            dsn=dsn,
+            max_breadcrumbs=0,
+            before_send=scrub_sentry_event,
+            integrations=[LoggingIntegration(level=None, event_level=logging.ERROR)],
+            data_collection={
+                "user_info": False,
+                "http_bodies": [],
+                "stack_frame_variables": False,
+                "database_query_data": False,
+                "queues": False,
+            },
+        )
+    public_key = settings.langfuse_public_key.get_secret_value()
+    secret_key = settings.langfuse_secret_key.get_secret_value()
+    langfuse = None
+    if public_key and secret_key:
+        langfuse = Langfuse(
+            public_key=public_key,
+            secret_key=secret_key,
+            base_url=settings.langfuse_host or None,
+            mask=_langfuse_mask,
+        )
+    return Observability(langfuse=langfuse, sentry_enabled=bool(dsn))
+
+
+def turn_metadata(learner_key: str, update_id: int) -> dict[str, Any]:
+    return {
+        "langfuse_user_id": learner_key,
+        "langfuse_session_id": learner_key,
+        "update_id": update_id,
+    }
+
+
+@contextmanager
+def learner_scope(learner_key: str) -> Iterator[None]:
+    """Tag Sentry events raised inside with the learner, and report the escaping exception."""
+    with sentry_sdk.isolation_scope() as scope:
+        scope.set_tag("learner_key", learner_key)
+        try:
+            yield
+        except Exception:
+            sentry_sdk.capture_exception()
+            raise
