@@ -1,6 +1,6 @@
 # Orchestrator spec
 
-**Status: NOT YET WRITTEN. Do not implement the graph's routing rules, the commit node's transition rules, or session lifecycle beyond what is already settled in `docs/brief.md` until this exists. If a task needs it, stop and raise a change request.**
+**Status: NOT YET WRITTEN. Do not implement the graph's routing rules, the commit node's transition rules, or session lifecycle beyond what is already settled in `docs/brief.md` until this exists. If a task needs it, stop and report it.**
 
 To cover:
 - Allowed state transitions for `instructional_state` and `learner_state`, and the evidence each one requires

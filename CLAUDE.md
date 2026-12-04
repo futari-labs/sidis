@@ -35,4 +35,5 @@ docs/brief.md, docs/specs/ and docs/policy/ before changing any agent behavior.
 - Every numbered instruction in prompts/ is at most 20 words (a test enforces it).
 - No secrets in the repo. Use .env on the machine.
 - A spec marked NOT YET WRITTEN is a blocker, not an invitation. If a task
-  needs it, stop and raise a change request. Do not invent policy.
+  needs it, stop and report it. Do not invent policy.
+- This repo uses pstack. Its project playbook is .agents/playbooks/sidis.md.

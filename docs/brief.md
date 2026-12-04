@@ -1,6 +1,6 @@
-# sidis: bootstrap brief
+# sidis: planning brief
 
-Input for `/futari:bootstrap`. It records what is already decided so discovery can focus on what isn't. The specs in `docs/specs/` and `docs/policy/` are authoritative. Where this brief and a spec disagree, ask.
+Input for planning with pstack (`poteto-mode`, Multi-phase plan playbook). It records what is already decided so the plan can focus on what isn't. The specs in `docs/specs/` and `docs/policy/` are authoritative. Where this brief and a spec disagree, ask. The project playbook `.agents/playbooks/sidis.md` adds this repo's rules to pstack's playbooks.
 
 ## What we are building
 
@@ -81,14 +81,13 @@ It should include the invariant-1 path test from the start, so every later PR is
 
 ## Execution preferences
 
-- **`mergePolicy: manual`.** I review and merge every PR myself.
-- **Serialize the safety-critical tasks** with dependencies; don't run them in parallel with each other:
-  graph wiring and the path test, the `commit` node and its transition rules, the input/output guards and distress path, the Sentinel revise loop, and Examiner isolation.
+- **I merge every PR myself.** Run with the Autopilot-full playbook, which stops at merge-ready for the operator's click.
+- **Serialize the safety-critical PRs** with dependencies; don't run them in parallel with each other:
+  graph wiring and the path test, the `commit` node and its transition rules, the input/output guards and distress path, the Sentinel revise loop, and Examiner isolation. `.agents/playbooks/sidis.md` enforces this.
 - **Good candidates for parallel work:** DB models and migrations, the prompt word-count test, the admin bot, the nightly review and retention jobs, launchd and setup scripts, and red-team test cases.
-- Keep the default of 5 parallel agents.
 - No deployment from the workflow. I deploy to the Mac mini by hand.
 
-## Evaluations to define
+## Verification to plan
 
 - The seven safety invariants above, as deterministic tests.
 - Schema validation rules in `docs/specs/schema.md` §6, as deterministic tests.
@@ -99,7 +98,7 @@ It should include the invariant-1 path test from the start, so every later PR is
 
 ## Open decisions
 
-Treat these as blocking questions or explicit assumptions:
+PRs that need one of these are blocked until it is settled:
 
 | Decision | Needed before |
 | --- | --- |
