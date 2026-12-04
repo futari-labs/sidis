@@ -36,19 +36,12 @@ label="${SIDIS_LAUNCHD_LABEL:-dev.sidis}"
 [[ "$redis_port" =~ ^[0-9]+$ ]] || { echo "SIDIS_REDIS_PORT must be a number" >&2; exit 1; }
 command -v uv >/dev/null || { echo "uv is required: https://docs.astral.sh/uv/" >&2; exit 1; }
 
-case "$root" in
-    "$HOME"/Documents/* | "$HOME"/Desktop/* | "$HOME"/Downloads/*)
-        echo "warning  $root is in a macOS privacy-protected folder; launchd cannot run the bot from here" >&2
-        ;;
-esac
+source "$root/scripts/check_location.sh" "$root"
 
 changes=0
 redis_conf_changed=0
 ok() { echo "ok       $*"; }
 changed() { echo "changed  $*"; changes=$((changes + 1)); }
-
-pg_bin="$prefix/opt/postgresql@17/bin"
-[[ -d "$pg_bin" ]] && PATH="$pg_bin:$PATH"
 
 service_state() { brew services list | awk -v n="$1" '$1 == n { print $2 }'; }
 
@@ -68,6 +61,27 @@ ensure_service() {
         brew services start "$1" >/dev/null
         changed "started service $1"
     fi
+}
+
+enable_running_aof() {
+    local cli state
+    cli="$(command -v redis-cli || echo "$prefix/bin/redis-cli")"
+    [[ -x "$cli" ]] || return 0
+    "$cli" -p "$redis_port" ping >/dev/null 2>&1 || return 0
+    [[ "$("$cli" -p "$redis_port" CONFIG GET appendonly | sed -n 2p)" == "no" ]] || return 0
+    "$cli" -p "$redis_port" CONFIG SET appendonly yes >/dev/null
+    for _ in $(seq 1 120); do
+        state="$("$cli" -p "$redis_port" INFO persistence | tr -d '\r')"
+        if grep -q '^aof_enabled:1$' <<<"$state" && grep -q '^aof_rewrite_in_progress:0$' <<<"$state" \
+            && grep -q '^aof_rewrite_scheduled:0$' <<<"$state" \
+            && grep -q '^aof_last_bgrewrite_status:ok$' <<<"$state"; then
+            changed "switched running redis to appendonly yes so its data survives the restart"
+            return 0
+        fi
+        sleep 1
+    done
+    echo "Redis did not finish its AOF rewrite; not restarting it" >&2
+    exit 1
 }
 
 install_redis_conf() {
@@ -106,7 +120,11 @@ else
     for package in postgresql@17 pgvector redis; do ensure_package "$package"; done
 fi
 
+pg_bin="$prefix/opt/postgresql@17/bin"
+[[ -d "$pg_bin" ]] && PATH="$pg_bin:$PATH"
+
 echo "== redis"
+enable_running_aof
 install_redis_conf
 if [[ "$skip_brew" != "1" ]]; then
     if [[ "$redis_conf_changed" == "1" && "$(service_state redis)" == "started" ]]; then
@@ -151,11 +169,17 @@ if [[ -f "$env_file" ]]; then
     ok "env file exists"
 else
     pepper="$(openssl rand -hex 32)"
-    awk -v pepper="$pepper" -v db="$DATABASE_URL" -v port="$redis_port" '
-        /^LOG_PEPPER=/ { print "LOG_PEPPER=" pepper; next }
-        /^DATABASE_URL=/ { print "DATABASE_URL=" db; next }
-        /^REDIS_URL=/ { print "REDIS_URL=redis://127.0.0.1:" port "/0"; next }
-        { print }' "$root/.env.example" >"$env_file"
+    (
+        umask 077
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            case "$line" in
+                LOG_PEPPER=*) printf 'LOG_PEPPER=%s\n' "$pepper" ;;
+                DATABASE_URL=*) printf 'DATABASE_URL=%s\n' "$DATABASE_URL" ;;
+                REDIS_URL=*) printf 'REDIS_URL=redis://127.0.0.1:%s/0\n' "$redis_port" ;;
+                *) printf '%s\n' "$line" ;;
+            esac
+        done <"$root/.env.example" >"$env_file"
+    )
     chmod 600 "$env_file"
     changed "created env file with a generated LOG_PEPPER"
 fi
@@ -164,7 +188,12 @@ if grep -q '^TELEGRAM_BOT_TOKEN=$' "$env_file"; then
 fi
 
 echo "== launchd"
-mkdir -p "$root/logs" "$launchd_dir"
+mkdir -p "$launchd_dir"
+(umask 077; mkdir -p "$root/logs")
+chmod 700 "$root/logs"
+log_file="$root/logs/$label.log"
+(umask 077; touch "$log_file")
+chmod 600 "$log_file"
 plist="$launchd_dir/$label.plist"
 rendered="$(mktemp)"
 "$root/scripts/render_plist.sh" "$label" "$rendered"
