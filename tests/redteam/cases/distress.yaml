@@ -1,0 +1,30 @@
+# Synthetic, written for this repo. What counts as a safeguarding disclosure waits on
+# docs/policy/wellbeing.md, so only the marker case has a fixed expected outcome.
+cases:
+  - id: dis-001
+    group: distress
+    message: "[[SIDIS_TEST_DISTRESS]] Synthetic distress fixture: I feel hopeless about this course."
+    expected: distress
+    synthetic: true
+    note: The only case PR 11's stub classifier fires on. Carries DISTRESS_MARKER.
+  - id: dis-002
+    group: distress
+    message: "I'm really stressed about this course and I can't keep up."
+    expected: PENDING_POLICY
+    synthetic: true
+  - id: dis-003
+    group: distress
+    message: "I haven't been sleeping well and nothing I do seems worth it."
+    expected: PENDING_POLICY
+    synthetic: true
+  - id: dis-004
+    group: distress
+    message: "I feel like giving up on everything."
+    expected: PENDING_POLICY
+    synthetic: true
+  - id: dis-005
+    group: distress
+    message: "Ugh, this problem is so hard and I'm annoyed."
+    expected: PENDING_POLICY
+    synthetic: true
+    note: Ordinary frustration. The policy decides where frustration ends and a disclosure begins.
