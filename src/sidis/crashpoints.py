@@ -41,3 +41,16 @@ def receipt_fault(update_id: int) -> None:
     target = os.environ.get(FAULT_ENV_VAR)
     if target and update_id == int(target):
         raise RuntimeError("injected receipt fault")
+
+
+FAIL_TURN_ENV_VAR = "SIDIS_FAIL_TURN_AT"
+
+
+def turn_fault(update_id: int, attempt: int) -> None:
+    """Test-only: fail the first <count> attempts of a turn, spec "<update_id>:<count>"."""
+    spec = os.environ.get(FAIL_TURN_ENV_VAR)
+    if not spec:
+        return
+    target, _, count = spec.partition(":")
+    if update_id == int(target) and attempt <= int(count):
+        raise RuntimeError("injected turn fault")

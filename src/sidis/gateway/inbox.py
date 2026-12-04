@@ -47,6 +47,9 @@ class Inbox:
     def _inbox_key(self, learner_key: str) -> str:
         return f"{self._prefix}inbox:{learner_key}"
 
+    def _attempts_key(self, update_id: int) -> str:
+        return f"{self._prefix}attempts:{update_id}"
+
     @property
     def _learners_key(self) -> str:
         return f"{self._prefix}inbox:learners"
@@ -72,9 +75,23 @@ class Inbox:
 
     async def ack(self, learner_key: str, update_id: int) -> None:
         await self._ack(
-            keys=[self._inbox_key(learner_key), self._learners_key],
+            keys=[
+                self._inbox_key(learner_key),
+                self._learners_key,
+                self._attempts_key(update_id),
+            ],
             args=[learner_key, update_id],
         )
+
+    async def begin_attempt(self, update_id: int) -> int:
+        async with self._client.pipeline(transaction=True) as pipe:
+            pipe.incr(self._attempts_key(update_id))
+            pipe.expire(self._attempts_key(update_id), SEEN_TTL_SECONDS)
+            count, _ = await pipe.execute()
+        return int(count)
+
+    async def attempts(self, update_id: int) -> int:
+        return int(await self._client.get(self._attempts_key(update_id)) or 0)
 
     async def learners(self) -> list[str]:
         return sorted(await self._client.smembers(self._learners_key))

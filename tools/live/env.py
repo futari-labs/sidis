@@ -94,7 +94,7 @@ class LiveEnv:
         env = {
             k: v
             for k, v in os.environ.items()
-            if k not in ("SIDIS_CRASH_AT", "SIDIS_FAIL_RECEIPT_AT")
+            if k not in ("SIDIS_CRASH_AT", "SIDIS_FAIL_RECEIPT_AT", "SIDIS_FAIL_TURN_AT")
         }
         env.update(
             TELEGRAM_BOT_TOKEN="123456:TEST",
