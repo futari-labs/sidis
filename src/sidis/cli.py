@@ -1,8 +1,36 @@
 import argparse
+import asyncio
 
 from sidis import __doc__ as _doc
+from sidis.admin.enrol import enrol_synthetic
+from sidis.config import DatabaseSettings
+from sidis.db.engine import make_engine, make_sessions
+from sidis.db.seed import seed_synthetic_chunk
+
+
+async def _enrol_synthetic(count: int) -> None:
+    engine = make_engine(DatabaseSettings().database_url)
+    sessions = make_sessions(engine)
+    for _ in range(count):
+        enrolment = await enrol_synthetic(sessions)
+        print(f"{enrolment.learner_key} telegram_user_id={enrolment.telegram_user_id}")
+    await engine.dispose()
+
+
+async def _seed_chunk() -> None:
+    engine = make_engine(DatabaseSettings().database_url)
+    print(await seed_synthetic_chunk(make_sessions(engine)))
+    await engine.dispose()
 
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="sidis", description=_doc)
-    parser.parse_args(argv)
+    commands = parser.add_subparsers(dest="command", required=True)
+    enrol = commands.add_parser("enrol-synthetic", help="create synthetic learners")
+    enrol.add_argument("--count", type=int, default=1)
+    commands.add_parser("seed-chunk", help="create the synthetic learning chunk")
+    args = parser.parse_args(argv)
+    if args.command == "enrol-synthetic":
+        asyncio.run(_enrol_synthetic(args.count))
+    elif args.command == "seed-chunk":
+        asyncio.run(_seed_chunk())
