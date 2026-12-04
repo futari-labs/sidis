@@ -14,6 +14,9 @@ from sidis.gateway.workers import Workers
 from sidis.graph.build import build_graph
 from sidis.graph.checkpoint import open_checkpointer
 from sidis.graph.deps import GraphDeps
+from sidis.review.hold import hold_delivery
+from sidis.review.prune import CheckpointPruner
+from sidis.review.scheduler import start_scheduler
 
 log = logging.getLogger(__name__)
 
@@ -29,10 +32,13 @@ async def run(settings: Settings) -> None:
     inbox = Inbox(redis, settings.redis_prefix)
     try:
         async with open_checkpointer(settings.database_url) as checkpointer:
+            deliver = make_deliver(bot, sessions)
+            if settings.test_hold_delivery_for:
+                deliver = hold_delivery(deliver, settings.test_hold_delivery_for)
             graph = build_graph(
                 GraphDeps(
                     sessions=sessions,
-                    deliver=make_deliver(bot, sessions),
+                    deliver=deliver,
                     reply_max_chars=settings.reply_max_chars,
                     recursion_limit=settings.recursion_limit,
                 ),
@@ -50,6 +56,15 @@ async def run(settings: Settings) -> None:
             )
             dispatcher = Dispatcher()
             dispatcher.include_router(gateway.router())
+            scheduler = await start_scheduler(
+                CheckpointPruner(
+                    graph,
+                    checkpointer.conn,  # type: ignore[arg-type]
+                    inbox,
+                    settings.checkpoint_prune_min_age_seconds,
+                ),
+                settings.checkpoint_prune_interval_seconds,
+            )
             await runner.recover_all()
             for learner_key in await inbox.learners():
                 workers.notify(learner_key)
@@ -62,6 +77,7 @@ async def run(settings: Settings) -> None:
                     allowed_updates=["message"],
                 )
             finally:
+                scheduler.shutdown(wait=False)
                 await workers.close()
     finally:
         await bot.session.close()
