@@ -5,7 +5,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
 
-from sidis.config import Settings
+from sidis.config import Settings, guard_test_only_settings
 from sidis.db.engine import make_engine, make_sessions
 from sidis.gateway.handlers import Gateway, make_deliver
 from sidis.gateway.inbox import Inbox
@@ -14,12 +14,15 @@ from sidis.gateway.workers import Workers
 from sidis.graph.build import build_graph
 from sidis.graph.checkpoint import open_checkpointer
 from sidis.graph.deps import GraphDeps
+from sidis.logsafe import install as install_logsafe
 from sidis.observability import ObservabilitySettings, init_observability
 
 log = logging.getLogger(__name__)
 
 
 async def run(settings: Settings) -> None:
+    guard_test_only_settings()
+    install_logsafe()
     observability = init_observability(ObservabilitySettings())
     engine = make_engine(settings.database_url)
     sessions = make_sessions(engine)

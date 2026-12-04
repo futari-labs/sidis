@@ -14,6 +14,7 @@ import psycopg
 import redis.asyncio as aioredis
 
 from sidis.admin.enrol import Enrolment, enrol_synthetic
+from sidis.crashpoints import LIVE_RUN_ENV_VAR, TEST_ONLY_SETTINGS
 from sidis.db.engine import make_engine, make_sessions
 from sidis.db.seed import seed_synthetic_chunk
 from tools.fake_telegram.server import FakeTelegram
@@ -89,12 +90,13 @@ class LiveEnv:
         return enrolment
 
     def start_bot(
-        self, crash_at: str | None = None, extra_env: dict[str, str] | None = None
+        self,
+        crash_at: str | None = None,
+        extra_env: dict[str, str] | None = None,
+        live_run: bool = True,
     ) -> BotProcess:
         env = {
-            k: v
-            for k, v in os.environ.items()
-            if k not in ("SIDIS_CRASH_AT", "SIDIS_FAIL_RECEIPT_AT")
+            k: v for k, v in os.environ.items() if k not in (*TEST_ONLY_SETTINGS, LIVE_RUN_ENV_VAR)
         }
         env.update(
             TELEGRAM_BOT_TOKEN="123456:TEST",
@@ -106,6 +108,8 @@ class LiveEnv:
             POLLING_TIMEOUT="1",
             PYTHONUNBUFFERED="1",
         )
+        if live_run:
+            env[LIVE_RUN_ENV_VAR] = "1"
         if crash_at:
             env["SIDIS_CRASH_AT"] = crash_at
         env.update(extra_env or {})

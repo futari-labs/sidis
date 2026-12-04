@@ -25,3 +25,15 @@ def test_secrets_do_not_leak_in_repr(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123456:TEST")
     monkeypatch.setenv("LOG_PEPPER", "pepper")
     assert "123456:TEST" not in repr(Settings(_env_file=None))
+
+
+def test_settings_error_hides_secret_input(monkeypatch: pytest.MonkeyPatch) -> None:
+    secret = "987654:ZZZ-known-secret-token"
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", secret)
+    monkeypatch.delenv("LOG_PEPPER", raising=False)
+    with pytest.raises(ValidationError) as caught:
+        Settings(_env_file=None)
+    text = str(caught.value)
+    assert "log_pepper" in text
+    for start in range(len(secret) - 5):
+        assert secret[start : start + 6] not in text
