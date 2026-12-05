@@ -29,7 +29,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # Roles belong to the cluster and other databases may use them: only drop this database's grants.
+    # Roles belong to the cluster and other databases use them: revoke only this database's grants.
     names = ", ".join(ROLES)
     op.execute(f"REVOKE ALL ON ALL TABLES IN SCHEMA public, identity, raw, langgraph FROM {names}")
     op.execute(f"REVOKE ALL ON SCHEMA identity, raw, langgraph FROM {names}")
