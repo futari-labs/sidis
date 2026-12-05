@@ -57,7 +57,7 @@ async def test_commit_database_error_logs_no_telegram_id_or_text(
     redis_client: aioredis.Redis,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    inbox = Inbox(redis_client, REDIS_PREFIX)
+    inbox = Inbox(redis_client, REDIS_PREFIX, 10)
     learner_key = harness.learner.learner_key
 
     async def run_turn(key: str, entry: InboxEntry) -> None:

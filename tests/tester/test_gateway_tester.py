@@ -13,6 +13,7 @@ from sidis.admin.enrol import enrol_synthetic, sync_testers
 from sidis.gateway.handlers import Gateway, make_deliver
 from sidis.gateway.identity import active_learner_key
 from sidis.gateway.inbox import Inbox
+from sidis.gateway.whitelist import Whitelist
 from tests.conftest import REDIS_PREFIX
 from tests.tester.ids import X, Y
 
@@ -31,7 +32,7 @@ class Rig:
             self.inbox,
             self.notified.append,
             "pepper",
-            admin_telegram_ids=listed,
+            Whitelist(self.sessions, listed),
         )
         dispatcher = Dispatcher()
         dispatcher.include_router(gateway.router())
@@ -44,7 +45,7 @@ async def rig(sessions: async_sessionmaker, redis_client: aioredis.Redis) -> Asy
     fake = FakeTelegram()
     await fake.start()
     bot = Bot("123456:TEST", session=AiohttpSession(api=TelegramAPIServer.from_base(fake.base_url)))
-    yield Rig(fake, bot, Inbox(redis_client, REDIS_PREFIX), sessions)
+    yield Rig(fake, bot, Inbox(redis_client, REDIS_PREFIX, 10), sessions)
     await bot.session.close()
     await fake.stop()
 

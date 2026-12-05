@@ -63,3 +63,12 @@ def test_settings_error_hides_secret_input(monkeypatch: pytest.MonkeyPatch) -> N
     assert "log_pepper" in text
     for start in range(len(secret) - 5):
         assert secret[start : start + 6] not in text
+
+
+@pytest.mark.parametrize("value", ["0", "-1"])
+def test_rate_limit_must_be_a_positive_integer(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123456:TEST")
+    monkeypatch.setenv("LOG_PEPPER", "pepper")
+    monkeypatch.setenv("RATE_LIMIT_PER_MINUTE", value)
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)

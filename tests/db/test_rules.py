@@ -252,37 +252,40 @@ def consent(kind: ConsentType, given_days_ago: int = 10, withdrawn_days_ago: int
 
 def test_active_learner_consent_allows_service() -> None:
     assert (
-        consent_allows_service([consent(ConsentType.LEARNER)], NOW, guardian_required=False) == []
+        consent_allows_service(
+            "syn_a", [consent(ConsentType.LEARNER)], NOW, guardian_required=False
+        )
+        == []
     )
 
 
 def test_no_consent_or_withdrawn_consent_blocks_service() -> None:
-    assert rules_of(consent_allows_service([], NOW, guardian_required=False)) == {
+    assert rules_of(consent_allows_service("syn_a", [], NOW, guardian_required=False)) == {
         RuleId.CONSENT_REQUIRED
     }
     withdrawn = consent(ConsentType.LEARNER, withdrawn_days_ago=1)
-    assert consent_allows_service([withdrawn], NOW, guardian_required=False)
+    assert consent_allows_service("syn_a", [withdrawn], NOW, guardian_required=False)
 
 
 def test_withdrawal_is_honoured_from_withdrawn_at_not_before() -> None:
     withdraws_later = consent(ConsentType.LEARNER, withdrawn_days_ago=-1)
-    assert consent_allows_service([withdraws_later], NOW, guardian_required=False) == []
+    assert consent_allows_service("syn_a", [withdraws_later], NOW, guardian_required=False) == []
     assert consent_allows_service(
-        [withdraws_later], NOW + timedelta(days=2), guardian_required=False
+        "syn_a", [withdraws_later], NOW + timedelta(days=2), guardian_required=False
     )
 
 
 def test_guardian_consent_is_needed_only_where_required() -> None:
     learner_only = [consent(ConsentType.LEARNER)]
-    assert consent_allows_service(learner_only, NOW, guardian_required=False) == []
-    assert consent_allows_service(learner_only, NOW, guardian_required=True)
+    assert consent_allows_service("syn_a", learner_only, NOW, guardian_required=False) == []
+    assert consent_allows_service("syn_a", learner_only, NOW, guardian_required=True)
     both = [consent(ConsentType.LEARNER), consent(ConsentType.GUARDIAN)]
-    assert consent_allows_service(both, NOW, guardian_required=True) == []
+    assert consent_allows_service("syn_a", both, NOW, guardian_required=True) == []
 
 
 def test_consent_not_yet_given_does_not_count() -> None:
     future = consent(ConsentType.LEARNER, given_days_ago=-1)
-    assert consent_allows_service([future], NOW, guardian_required=False)
+    assert consent_allows_service("syn_a", [future], NOW, guardian_required=False)
 
 
 def test_rejected_proposal_with_a_reason_is_traceable() -> None:
@@ -295,3 +298,12 @@ def test_rejected_proposal_with_a_reason_is_traceable() -> None:
 def test_transition_without_a_reason_is_not_traceable() -> None:
     audit = StateTransitionAuditData(commit_status=CommitStatus.REJECTED, reason="  ")
     assert rules_of(transition_is_traceable(audit)) == {RuleId.TRANSITION_TRACEABLE}
+
+
+def test_another_learners_consent_never_serves_this_learner() -> None:
+    others = ConsentRecordData(learner_key="syn_b", consent_type=ConsentType.LEARNER, given_at=NOW)
+    mine_withdrawn = consent(ConsentType.LEARNER, withdrawn_days_ago=1)
+    records = [others, mine_withdrawn]
+    assert consent_allows_service("syn_a", records, NOW, guardian_required=False)
+    assert consent_allows_service("syn_b", records, NOW, guardian_required=False) == []
+    assert consent_allows_service("syn_c", records, NOW, guardian_required=False)
