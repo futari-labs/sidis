@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import logging
+import os
 
 from sidis import __doc__ as _doc
 from sidis.admin.enrol import enrol_synthetic
@@ -34,6 +35,20 @@ def _run_bot() -> None:
     asyncio.run(run(get_settings()))
 
 
+def _debug_sentry() -> None:
+    from sidis.observability import ObservabilitySettings, init_observability, learner_scope
+
+    if os.environ.get("SIDIS_DEBUG_COMMANDS") != "1":
+        raise SystemExit("debug-sentry needs SIDIS_DEBUG_COMMANDS=1")
+    observability = init_observability(ObservabilitySettings())
+    try:
+        with learner_scope("lrn_debug"):
+            raise RuntimeError("sidis debug-sentry test exception")
+    except RuntimeError:
+        pass
+    observability.flush()
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="sidis", description=_doc)
     commands = parser.add_subparsers(dest="command")
@@ -41,6 +56,7 @@ def main(argv: list[str] | None = None) -> None:
     enrol = commands.add_parser("enrol-synthetic", help="create synthetic learners")
     enrol.add_argument("--count", type=int, default=1)
     commands.add_parser("seed-chunk", help="create the synthetic learning chunk")
+    commands.add_parser("debug-sentry", help="send a test exception to Sentry (debug only)")
     args = parser.parse_args(argv)
     if args.command in (None, "run"):
         _run_bot()
@@ -48,3 +64,5 @@ def main(argv: list[str] | None = None) -> None:
         asyncio.run(_enrol_synthetic(args.count))
     elif args.command == "seed-chunk":
         asyncio.run(_seed_chunk())
+    elif args.command == "debug-sentry":
+        _debug_sentry()
