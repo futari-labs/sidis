@@ -1,0 +1,4 @@
+from sidis.admin.enrol import SYNTHETIC_TELEGRAM_IDS
+
+X = SYNTHETIC_TELEGRAM_IDS.start + 11
+Y = SYNTHETIC_TELEGRAM_IDS.start + 12

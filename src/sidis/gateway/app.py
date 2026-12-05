@@ -38,7 +38,7 @@ async def run(settings: Settings) -> None:
     inbox = Inbox(redis, settings.redis_prefix, settings.rate_limit_per_minute)
     try:
         async with open_checkpointer(settings.database_url) as checkpointer:
-            deliver = make_deliver(bot, sessions)
+            deliver = make_deliver(bot, sessions, settings.admin_telegram_ids)
             if settings.test_hold_delivery_for:
                 deliver = hold_delivery(deliver, settings.test_hold_delivery_for)
             graph = build_graph(
@@ -59,7 +59,7 @@ async def run(settings: Settings) -> None:
                 inbox,
                 workers.notify,
                 settings.log_pepper.get_secret_value(),
-                Whitelist(sessions),
+                Whitelist(sessions, settings.admin_telegram_ids),
                 settings.test_gateway_handler_delay,
             )
             dispatcher = Dispatcher()
