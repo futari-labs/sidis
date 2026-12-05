@@ -1,4 +1,4 @@
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 
 import psycopg
 import pytest
@@ -7,6 +7,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 from tools.live import dbenv
 
 from sidis.db.engine import make_engine, make_sessions
+from sidis.db.session import Role, role_url
+from tests.acl import acls
 
 TEST_DB = f"sidis_test_{dbenv.worktree_name()}"
 REDIS_PREFIX = f"test:{dbenv.worktree_name()}:"
@@ -15,9 +17,13 @@ REDIS_PREFIX = f"test:{dbenv.worktree_name()}:"
 @pytest.fixture(scope="session")
 def database_url() -> Iterator[str]:
     dbenv.create_database(TEST_DB)
-    dbenv.migrate(TEST_DB)
-    yield dbenv.database_url(TEST_DB)
-    dbenv.drop_database(TEST_DB)
+    try:
+        dbenv.migrate(TEST_DB)
+        migrated = acls(TEST_DB)
+        yield dbenv.database_url(TEST_DB)
+        assert acls(TEST_DB) == migrated, "a test changed the ACLs the migrations set"
+    finally:
+        dbenv.drop_database(TEST_DB)
 
 
 def truncate_all() -> None:
@@ -42,6 +48,23 @@ async def engine(database_url: str) -> AsyncIterator[AsyncEngine]:
 @pytest.fixture
 def sessions(engine: AsyncEngine) -> async_sessionmaker:
     return make_sessions(engine)
+
+
+@pytest.fixture
+async def role_sessions(
+    database_url: str, engine: AsyncEngine
+) -> AsyncIterator[Callable[[Role], async_sessionmaker]]:
+    """Sessions that log in as a database role, to prove what that role may do."""
+    engines: list[AsyncEngine] = []
+
+    def make(role: Role) -> async_sessionmaker:
+        role_engine = make_engine(role_url(database_url, role))
+        engines.append(role_engine)
+        return make_sessions(role_engine)
+
+    yield make
+    for role_engine in engines:
+        await role_engine.dispose()
 
 
 @pytest.fixture

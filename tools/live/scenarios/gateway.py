@@ -2,8 +2,8 @@ import asyncio
 
 import psycopg
 
-from sidis.admin.enrol import revoke_identity
-from sidis.db.engine import make_engine, make_sessions
+from sidis.admin.enrol import open_enrol_sessions, revoke_identity
+from sidis.db.session import Role, role_url
 from tools.live.checks import row_count, session_count, telegram_id_leaks
 from tools.live.env import Check, LiveEnv, live_env
 from tools.live.registry import scenario
@@ -29,11 +29,8 @@ def turn_rows(env: LiveEnv, learner_key: str) -> int:
 
 
 async def revoke(env: LiveEnv, telegram_user_id: int) -> None:
-    engine = make_engine(env.database_url)
-    try:
-        await revoke_identity(make_sessions(engine), telegram_user_id)
-    finally:
-        await engine.dispose()
+    async with open_enrol_sessions(role_url(env.database_url, Role.ENROL)) as sessions:
+        await revoke_identity(sessions, telegram_user_id)
 
 
 async def stray_redis_keys(env: LiveEnv, learner_keys: list[str]) -> list[str]:

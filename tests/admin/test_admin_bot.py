@@ -20,8 +20,9 @@ from tools.fake_telegram.server import FakeTelegram, private_message_update
 from sidis.admin import bot as admin_module
 from sidis.admin.bot import AdminBot, make_admin_bot
 from sidis.admin.enrol import SYNTHETIC_TELEGRAM_IDS, enrol_synthetic
-from sidis.admin.views import make_readonly_engine, make_readonly_sessions, status_text
+from sidis.admin.views import status_text
 from sidis.config import Settings
+from sidis.db.engine import make_sessions
 from sidis.db.models import (
     ConversationTurn,
     EscalationItem,
@@ -35,6 +36,7 @@ from sidis.db.models.enums import (
     EscalationSource,
     EscalationStatus,
 )
+from sidis.db.session import Role, WrongRoleError, admin_engine, role_url
 from sidis.gateway import app as app_module
 from tests.conftest import REDIS_PREFIX
 
@@ -65,8 +67,8 @@ async def rig(database_url: str, sessions: async_sessionmaker) -> AsyncIterator[
     bot = Bot(
         "654321:ADMIN", session=AiohttpSession(api=TelegramAPIServer.from_base(fake.base_url))
     )
-    engine = make_readonly_engine(database_url)
-    admin = AdminBot(bot, make_readonly_sessions(engine), frozenset({ADMIN_ID}), "pepper")
+    engine = admin_engine(role_url(database_url, Role.ADMIN))
+    admin = AdminBot(bot, make_sessions(engine), frozenset({ADMIN_ID}), "pepper")
     yield Rig(fake, bot, admin)
     await bot.session.close()
     await engine.dispose()
@@ -204,29 +206,47 @@ def settings(
 
 
 @pytest.mark.parametrize("token", [None, ""])
-def test_unset_admin_token_starts_no_admin_bot(
+async def test_unset_admin_token_starts_no_admin_bot(
     monkeypatch: pytest.MonkeyPatch, token: str | None
 ) -> None:
-    assert make_admin_bot(settings(monkeypatch, token, str(ADMIN_ID))) is None
+    assert await make_admin_bot(settings(monkeypatch, token, str(ADMIN_ID))) is None
 
 
-def test_admin_token_without_admin_ids_starts_no_admin_bot(
+async def test_admin_token_without_admin_ids_starts_no_admin_bot(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert make_admin_bot(settings(monkeypatch, "654321:ADMIN", "")) is None
+    assert await make_admin_bot(settings(monkeypatch, "654321:ADMIN", "")) is None
 
 
-async def test_admin_token_with_ids_builds_the_bot(monkeypatch: pytest.MonkeyPatch) -> None:
-    admin = make_admin_bot(settings(monkeypatch, "654321:ADMIN", str(ADMIN_ID)))
+async def test_admin_token_with_ids_builds_the_bot_on_the_admin_role(
+    monkeypatch: pytest.MonkeyPatch, database_url: str
+) -> None:
+    admin = await make_admin_bot(
+        settings(monkeypatch, "654321:ADMIN", str(ADMIN_ID), database_url=database_url)
+    )
     assert admin is not None
-    await admin.close()
+    try:
+        async with admin.sessions() as session:
+            row = (await session.execute(text("SELECT current_user, session_user"))).one()
+        assert tuple(row) == (Role.ADMIN.value, Role.ADMIN.value)
+    finally:
+        await admin.close()
+
+
+async def test_the_admin_bot_refuses_to_start_on_the_owner_url(
+    monkeypatch: pytest.MonkeyPatch, database_url: str
+) -> None:
+    config = settings(monkeypatch, "654321:ADMIN", str(ADMIN_ID), database_url=database_url)
+    config.admin_database_url = database_url
+    with pytest.raises(WrongRoleError):
+        await make_admin_bot(config)
 
 
 async def test_the_production_admin_bot_refuses_a_write(
     monkeypatch: pytest.MonkeyPatch, database_url: str, sessions: async_sessionmaker
 ) -> None:
     learner_key = await seed_escalations(sessions)
-    admin = make_admin_bot(
+    admin = await make_admin_bot(
         settings(monkeypatch, "654321:ADMIN", str(ADMIN_ID), database_url=database_url)
     )
     assert admin is not None
@@ -247,22 +267,22 @@ async def test_the_production_admin_bot_refuses_a_write(
 
 
 @pytest.mark.parametrize("token", ["no-colon-SECRETzq9", "654321:ADMIN SECRETzq9", "abc:"])
-def test_a_malformed_admin_token_starts_no_admin_bot(
+async def test_a_malformed_admin_token_starts_no_admin_bot(
     monkeypatch: pytest.MonkeyPatch, token: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.INFO)
-    assert make_admin_bot(settings(monkeypatch, token, str(ADMIN_ID))) is None
+    assert await make_admin_bot(settings(monkeypatch, token, str(ADMIN_ID))) is None
     assert "TokenValidationError" in caplog.text
     assert "SECRETzq9" not in caplog.text
     assert token not in caplog.text
 
 
-def test_an_admin_token_equal_to_the_student_token_starts_no_admin_bot(
+async def test_an_admin_token_equal_to_the_student_token_starts_no_admin_bot(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.INFO)
     config = settings(monkeypatch, "777777:SHAREDsecret", str(ADMIN_ID), "777777:SHAREDsecret")
-    assert make_admin_bot(config) is None
+    assert await make_admin_bot(config) is None
     assert "SHAREDsecret" not in caplog.text
     assert "777777" not in caplog.text
 

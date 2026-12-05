@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -18,10 +18,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from sidis.admin.enrol import SYNTHETIC_TELEGRAM_IDS, enrol_synthetic
 from sidis.db.seed import seed_synthetic_chunk
+from sidis.db.session import Role
 from sidis.gateway.identity import log_id
-from sidis.graph.build import build_graph
-from sidis.graph.checkpoint import open_checkpointer
-from sidis.graph.deps import GraphDeps
 from sidis.llm import (
     CostCapExceeded,
     DailyCostLedger,
@@ -42,6 +40,7 @@ from sidis.observability import (
     turn_metadata,
 )
 from tests.conftest import REDIS_PREFIX
+from tests.graph.conftest import split_role_graph
 
 ROOT = Path(__file__).resolve().parents[1]
 PREFIX = f"{REDIS_PREFIX}llm:"
@@ -299,6 +298,7 @@ async def trace_failed_send(
     capture: Capture,
     database_url: str,
     sessions: async_sessionmaker,
+    role_sessions: Callable[[Role], async_sessionmaker],
     stock_handler: bool = False,
 ) -> Capture:
     observability = init_observability(
@@ -320,8 +320,7 @@ async def trace_failed_send(
         if stock_handler
         else observability.callbacks()
     )
-    async with open_checkpointer(database_url) as checkpointer:
-        graph = build_graph(GraphDeps(sessions, deliver), checkpointer, callbacks)
+    async with split_role_graph(database_url, role_sessions, deliver, callbacks) as graph:
         with pytest.raises(TelegramRetryAfter):
             await graph.ainvoke(
                 {"learner_key": learner.learner_key, "update_id": 1, "text": "hello"},
@@ -337,32 +336,44 @@ async def trace_failed_send(
 
 
 async def test_a_flood_control_error_leaves_no_chat_id_in_any_span(
-    capture: Capture, database_url: str, sessions: async_sessionmaker
+    capture: Capture,
+    database_url: str,
+    sessions: async_sessionmaker,
+    role_sessions: Callable[[Role], async_sessionmaker],
 ) -> None:
-    await trace_failed_send(capture, database_url, sessions)
+    await trace_failed_send(capture, database_url, sessions, role_sessions)
     errored = [span for span in capture.spans() if span.status.message]
     assert errored
     assert_free_of_ids(capture)
 
 
 async def test_control_the_stock_handler_leaks_the_chat_id_in_span_status(
-    capture: Capture, database_url: str, sessions: async_sessionmaker
+    capture: Capture,
+    database_url: str,
+    sessions: async_sessionmaker,
+    role_sessions: Callable[[Role], async_sessionmaker],
 ) -> None:
-    await trace_failed_send(capture, database_url, sessions, stock_handler=True)
+    await trace_failed_send(capture, database_url, sessions, role_sessions, stock_handler=True)
     assert str(TELEGRAM_ID).encode() in capture.all_bytes()
 
 
 async def test_spans_carry_node_names_and_not_graph_state(
-    capture: Capture, database_url: str, sessions: async_sessionmaker
+    capture: Capture,
+    database_url: str,
+    sessions: async_sessionmaker,
+    role_sessions: Callable[[Role], async_sessionmaker],
 ) -> None:
-    await trace_failed_send(capture, database_url, sessions)
+    await trace_failed_send(capture, database_url, sessions, role_sessions)
     data = capture.all_bytes()
     assert b"hello" not in data
     assert {"input_guard", "send"} <= {span.name for span in capture.spans()}
 
 
 async def test_langfuse_trace_per_turn_is_tagged_with_the_learner_key(
-    capture: Capture, database_url: str, sessions: async_sessionmaker
+    capture: Capture,
+    database_url: str,
+    sessions: async_sessionmaker,
+    role_sessions: Callable[[Role], async_sessionmaker],
 ) -> None:
     observability = init_observability(
         ObservabilitySettings(
@@ -378,8 +389,9 @@ async def test_langfuse_trace_per_turn_is_tagged_with_the_learner_key(
     async def deliver(learner_key: str, text: str) -> None:
         return None
 
-    async with open_checkpointer(database_url) as checkpointer:
-        graph = build_graph(GraphDeps(sessions, deliver), checkpointer, observability.callbacks())
+    async with split_role_graph(
+        database_url, role_sessions, deliver, observability.callbacks()
+    ) as graph:
         for update_id in (1, 2):
             await graph.ainvoke(
                 {"learner_key": learner.learner_key, "update_id": update_id, "text": "hello"},
