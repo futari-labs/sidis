@@ -37,7 +37,7 @@ def database_url() -> Iterator[str]:
 
 
 @pytest.fixture(autouse=True)
-def test_leaves_the_acls_as_migrated() -> Iterator[None]:
+def acls_stay_as_migrated() -> Iterator[None]:
     global reported_acls
     yield
     if migrated_acls is not None:
