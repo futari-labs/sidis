@@ -41,12 +41,12 @@ stat -f %Lp "$(brew --prefix)/var/db/redis"   # 700
 
 ### Database roles
 
-`alembic upgrade head` (run by `setup.sh` and `deploy.sh`) creates eight roles and their grants. Roles belong to the Postgres cluster, so the migration needs a role that may create roles. The Homebrew superuser (your macOS user) can. Migration `0004` creates the roles, migration `0005` sets the grants and migration `0006` adds `sidis_admin`. A later change to a grant goes in a new migration.
+`alembic upgrade head` (run by `setup.sh` and `deploy.sh`) creates eight roles and their grants. Roles belong to the Postgres cluster, so the migration needs a role that may create roles. The Homebrew superuser (your macOS user) can. Migration `0004` creates the roles, migration `0005` sets the grants, migration `0006` adds `sidis_admin` and migration `0007` narrows `sidis_tutor` and `sidis_commit`. A later change to a grant goes in a new migration.
 
 | Role | Used by | May |
 | --- | --- | --- |
-| `sidis_tutor` | `load_state` | read learner tables |
-| `sidis_commit` | the `commit` node | insert turns, reviews and the three append-only tables; read and write `session`; write `learner_chunk_state` and `escalation_item` |
+| `sidis_tutor` | `load_state` | select on `learning_chunk` and `learner_chunk_state`, nothing else |
+| `sidis_commit` | the `commit` node | insert turns, reviews, `learner_chunk_state`, `escalation_item` and the three append-only tables; select, insert and update `session`. It cannot update `learner_chunk_state` or `escalation_item` |
 | `sidis_raw` | `commit`, inside its transaction | insert into `raw.turn_text`, nothing else. It cannot log in |
 | `sidis_enrol` | `sidis enrol-synthetic` | read and write `learner`, `consent_record`, `identity.identity_map` |
 | `sidis_gateway` | receipt and delivery lookups, the consent checks | read `identity.identity_map` and `consent_record` |

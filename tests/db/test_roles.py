@@ -28,7 +28,8 @@ from sidis.db.session import (
 )
 from sidis.graph import checkpoint
 from sidis.graph.checkpoint import CheckpointerNotReady, open_checkpointer, setup_checkpointer
-from tests.acl import acls
+from tests.acl import acl_rows, acls, has_grant
+from tests.conftest import RUN_SCOPE, TEST_DB
 
 SHORT_URL = "u:ownerpw@h"
 OWNER_URL = "postgresql+psycopg://owner:ownerpw@db.example:5433/sidis?sslmode=require"
@@ -239,7 +240,7 @@ def test_a_fresh_database_and_an_upgraded_one_end_with_identical_acls(
         command.upgrade(config, "0004")
         setup_checkpointer(dbenv.database_url(upgraded))
         wide = acls(upgraded)
-        assert ("table", "public.conversation_turn", "sidis_commit", "UPDATE") in wide
+        assert has_grant(wide, "table", "public.conversation_turn", "sidis_commit", "UPDATE")
         command.upgrade(config, "head")
         setup_checkpointer(dbenv.database_url(upgraded))
         assert acls(fresh) == acls(upgraded)
@@ -253,6 +254,34 @@ def test_the_acl_comparison_sees_a_grant_that_only_one_database_has() -> None:
         with psycopg.connect(f"dbname={b}", autocommit=True) as conn:
             conn.execute("GRANT UPDATE (body) ON raw.turn_text TO sidis_raw")
         assert acls(a) != acls(b)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "GRANT pg_read_all_data TO sidis_commit",
+        "GRANT pg_read_all_data TO sidis_admin",
+        "GRANT sidis_commit TO sidis_gateway",
+        "ALTER ROLE sidis_commit BYPASSRLS CREATEROLE",
+        "ALTER ROLE sidis_tutor SUPERUSER",
+        "ALTER ROLE sidis_tutor CONNECTION LIMIT 1",
+        "ALTER ROLE sidis_admin SET default_transaction_read_only = off",
+        "ALTER ROLE sidis_commit SET statement_timeout = 1",
+        "ALTER ROLE sidis_admin IN DATABASE {database} SET default_transaction_read_only = off",
+        "ALTER ROLE sidis_admin RESET default_transaction_read_only",
+        "GRANT SELECT ON session TO sidis_tutor",
+    ],
+)
+def test_the_acl_guard_sees_a_change_to_a_role_it_must_watch(
+    database_url: str, change: str
+) -> None:
+    """Each change runs in a transaction that is rolled back, so no test commits one."""
+    with psycopg.connect(f"dbname={TEST_DB}") as conn:
+        before = acl_rows(conn, RUN_SCOPE)
+        conn.execute(change.format(database=TEST_DB))  # type: ignore[arg-type]
+        assert acl_rows(conn, RUN_SCOPE) != before
+        conn.rollback()
+        assert acl_rows(conn, RUN_SCOPE) == before
 
 
 def test_migration_0005_moves_tables_a_runtime_role_created_to_the_owner(
@@ -278,6 +307,27 @@ def test_migration_0005_moves_tables_a_runtime_role_created_to_the_owner(
         command.upgrade(config, "head")
         with psycopg.connect(f"dbname={name}") as conn:
             assert conn.execute(owners).fetchone() == owner  # type: ignore[arg-type]
+
+
+def test_the_0007_downgrade_leaves_the_grants_of_0006_and_upgrade_narrows_them_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = Config(str(dbenv.ROOT / "alembic.ini"))
+    with scratch_database("at6") as at_0006, scratch_database("narrow") as narrowed:
+        monkeypatch.setenv("DATABASE_URL", dbenv.database_url(at_0006))
+        command.upgrade(config, "0006")
+        setup_checkpointer(dbenv.database_url(at_0006))
+        wide = acls(at_0006)
+        assert has_grant(wide, "table", "public.session", "sidis_tutor", "SELECT")
+        assert has_grant(wide, "table", "public.escalation_item", "sidis_commit", "UPDATE")
+        dbenv.migrate(narrowed)
+        head = acls(narrowed)
+        assert head != wide
+        monkeypatch.setenv("DATABASE_URL", dbenv.database_url(narrowed))
+        command.downgrade(config, "0006")
+        assert acls(narrowed) == wide
+        command.upgrade(config, "head")
+        assert acls(narrowed) == head
 
 
 def test_migration_0004_reads_no_file() -> None:

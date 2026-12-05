@@ -357,3 +357,50 @@ async def test_the_raw_role_can_only_insert_raw_text(
             await session.execute(text("SET LOCAL ROLE sidis_raw"))
             await session.execute(text(statement))
     assert getattr(raised.value.orig, "sqlstate", None) == INSUFFICIENT_PRIVILEGE
+
+
+TUTOR_READS = ("learner_chunk_state", "learning_chunk")
+NOT_TUTOR_READS = [t for t in ALL_TABLES if t not in TUTOR_READS]
+COMMIT_NEVER_UPDATES = ("learner_chunk_state", "escalation_item")
+
+
+@pytest.mark.parametrize("table", TUTOR_READS)
+async def test_the_tutor_role_reads_the_tables_load_state_reads(
+    role_sessions: Sessions, table: str
+) -> None:
+    async with role_sessions(Role.TUTOR).begin() as session:
+        await session.execute(text(f"SELECT * FROM {table}"))
+
+
+@pytest.mark.parametrize("table", NOT_TUTOR_READS)
+async def test_the_tutor_role_cannot_read_any_other_table(
+    role_sessions: Sessions, table: str
+) -> None:
+    await refused(role_sessions(Role.TUTOR), f"SELECT * FROM {table}")
+
+
+async def test_the_tutor_read_probe_sees_a_seeded_grant(role_sessions: Sessions) -> None:
+    probe = "SELECT * FROM conversation_turn"
+    await refused(role_sessions(Role.TUTOR), probe)
+    with widened("GRANT SELECT ON conversation_turn TO sidis_tutor") as conn:
+        assert is_allowed_as(conn, Role.TUTOR, probe)
+    await refused(role_sessions(Role.TUTOR), probe)
+
+
+@pytest.mark.parametrize("table", COMMIT_NEVER_UPDATES)
+async def test_the_commit_role_cannot_update_the_tables_no_call_site_updates(
+    role_sessions: Sessions, table: str
+) -> None:
+    column = first_column(table)
+    await refused(role_sessions(Role.COMMIT), f"UPDATE {table} SET {column} = {column}")
+    await refused(role_sessions(Role.COMMIT), f"UPDATE {table} SET {column} = NULL")
+
+
+@pytest.mark.parametrize("table", COMMIT_NEVER_UPDATES)
+async def test_the_commit_update_probe_sees_a_seeded_grant(
+    role_sessions: Sessions, table: str
+) -> None:
+    probe = f"UPDATE {table} SET {first_column(table)} = NULL"
+    with widened(f"GRANT UPDATE ON {table} TO sidis_commit") as conn:
+        assert is_allowed_as(conn, Role.COMMIT, probe)
+    await refused(role_sessions(Role.COMMIT), probe)
