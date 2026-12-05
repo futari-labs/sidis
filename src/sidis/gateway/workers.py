@@ -1,24 +1,43 @@
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 
 from sidis.gateway.inbox import Inbox, InboxEntry
 
 log = logging.getLogger(__name__)
 
 RunTurn = Callable[[str, InboxEntry], Awaitable[None]]
+DEFAULT_BACKOFF: tuple[float, ...] = (1.0, 2.0, 4.0)
 
 
 class Workers:
-    def __init__(self, inbox: Inbox, run_turn: RunTurn, max_concurrent: int) -> None:
+    """One task per learner drains the inbox in order.
+
+    A failed turn is retried after each delay in `retry_backoff`, then abandoned. The attempt
+    count lives in Redis (`Inbox.begin_attempt`), so a restart continues it. A Redis error
+    anywhere in the loop is logged, backed off and retried.
+    """
+
+    def __init__(
+        self,
+        inbox: Inbox,
+        run_turn: RunTurn,
+        max_concurrent: int,
+        retry_backoff: Sequence[float] = DEFAULT_BACKOFF,
+        error_backoff: float = 1.0,
+    ) -> None:
         self._inbox = inbox
         self._run_turn = run_turn
         self._slots = asyncio.Semaphore(max_concurrent)
+        self._retry_backoff = tuple(retry_backoff)
+        self._max_attempts = 1 + len(self._retry_backoff)
+        self._error_backoff = error_backoff
         self._wakeups: dict[str, asyncio.Event] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
 
     def notify(self, learner_key: str) -> None:
-        if learner_key not in self._tasks:
+        task = self._tasks.get(learner_key)
+        if task is None or task.done():
             self._wakeups[learner_key] = asyncio.Event()
             self._tasks[learner_key] = asyncio.create_task(self._work(learner_key))
         self._wakeups[learner_key].set()
@@ -28,15 +47,30 @@ class Workers:
         while True:
             await wakeup.wait()
             wakeup.clear()
-            while (entry := await self._inbox.head(learner_key)) is not None:
-                async with self._slots:
-                    try:
-                        await self._run_turn(learner_key, entry)
-                    except Exception:
-                        log.exception(
-                            "turn failed learner=%s update_id=%s", learner_key, entry.update_id
-                        )
-                        break
+            try:
+                while (entry := await self._inbox.head(learner_key)) is not None:
+                    await self._attempt(learner_key, entry)
+            except Exception as error:
+                log.error("worker error learner=%s error=%s", learner_key, type(error).__name__)
+                await asyncio.sleep(self._error_backoff)
+                wakeup.set()
+
+    async def _attempt(self, learner_key: str, entry: InboxEntry) -> None:
+        attempts = await self._inbox.attempts(entry.update_id)
+        if attempts >= self._max_attempts:
+            await self._inbox.abandon(learner_key, entry)
+            return
+        if attempts:
+            await asyncio.sleep(self._retry_backoff[attempts - 1])
+        async with self._slots:
+            await self._inbox.begin_attempt(entry.update_id)
+            try:
+                await self._run_turn(learner_key, entry)
+            except Exception as error:
+                log.exception("turn failed learner=%s update_id=%s", learner_key, entry.update_id)
+                await self._inbox.record_error(entry.update_id, type(error).__name__)
+                if await self._inbox.attempts(entry.update_id) >= self._max_attempts:
+                    await self._inbox.abandon(learner_key, entry)
 
     async def close(self) -> None:
         for task in self._tasks.values():
