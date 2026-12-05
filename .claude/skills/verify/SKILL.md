@@ -30,7 +30,7 @@ Exit code 0 means every check passed. A failed check, an exception, or a bot cra
 
 ## Scenarios
 
-`slice_happy`, `slice_revise`, `slice_restart`, `slice_crash_after_send`. List them with `uv run python -m tools.live.run --help`.
+`slice_happy`, `slice_revise`, `slice_restart`, `slice_crash_after_send`, `prune`. List them with `uv run python -m tools.live.run --help`.
 
 ## Perf
 

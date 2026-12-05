@@ -43,9 +43,12 @@ class Settings(BaseSettings):
     reply_max_chars: int = 4000
     polling_timeout: int = 10
     admin_telegram_ids: TelegramIds = Field(default=frozenset(), repr=False, exclude=True)
+    checkpoint_prune_interval_seconds: int = Field(default=900, gt=0)
+    checkpoint_prune_min_age_seconds: int = Field(default=3600, ge=0)
 
     test_gateway_handle_as_tasks: bool = False
     test_gateway_handler_delay: float = 0.0
+    test_hold_delivery_for: str = ""
 
 
 @lru_cache
