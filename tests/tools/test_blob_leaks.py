@@ -6,8 +6,6 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from tools.live import blobs
 from tools.live.blobs import checkpoint_blob_leaks
 
-from sidis.db.session import Role, role_url
-from sidis.graph.checkpoint import open_checkpointer
 from tests.conftest import TEST_DB
 
 TG_ID = 10_000_000_985_356
@@ -25,9 +23,8 @@ INSERT_BLOB = (
 
 
 @pytest.fixture(autouse=True)
-async def checkpoint_tables(database_url: str, engine: AsyncEngine) -> None:
-    async with open_checkpointer(role_url(database_url, Role.CHECKPOINT)):
-        pass
+def clean_tables(engine: AsyncEngine) -> None:
+    """Depend on `engine`, which truncates every table before the test."""
 
 
 def scan() -> list[str]:

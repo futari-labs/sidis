@@ -3,7 +3,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -18,7 +18,7 @@ from sidis.db.models import (
     TurnStatus,
     TurnText,
 )
-from sidis.db.session import Role, commit_engine, verify_role
+from sidis.db.session import RAW_ROLE, Role, commit_engine, verify_role
 from sidis.graph.deps import CommitNode
 from sidis.graph.state import TurnState
 
@@ -95,7 +95,9 @@ def make_commit(
                 body = state["reply_text"] if is_final else draft["text"]
                 texts.append({"turn_id": teacher_turn, "body": body})
             await session.execute(insert(ConversationTurn).on_conflict_do_nothing(), turns)
+            await session.execute(text(f"SET LOCAL ROLE {RAW_ROLE}"))
             await session.execute(insert(TurnText).on_conflict_do_nothing(), texts)
+            await session.execute(text("RESET ROLE"))
             await session.execute(
                 insert(SentinelReview).on_conflict_do_nothing(),
                 [

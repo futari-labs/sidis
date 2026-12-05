@@ -24,6 +24,13 @@ async def _seed_chunk() -> None:
     await engine.dispose()
 
 
+def _setup_checkpointer() -> None:
+    from sidis.graph.checkpoint import setup_checkpointer
+
+    setup_checkpointer(DatabaseSettings().database_url)
+    print("checkpointer tables are current")
+
+
 def _run_bot() -> None:
     from sidis.config import get_settings
     from sidis.gateway.app import run
@@ -54,6 +61,9 @@ def main(argv: list[str] | None = None) -> None:
     commands.add_parser("run", help="run the bot (default)")
     enrol = commands.add_parser("enrol-synthetic", help="create synthetic learners")
     enrol.add_argument("--count", type=int, default=1)
+    commands.add_parser(
+        "setup-checkpointer", help="create or upgrade the checkpointer tables (database owner)"
+    )
     commands.add_parser("seed-chunk", help="create the synthetic learning chunk")
     commands.add_parser("debug-sentry", help="send a test exception to Sentry (debug only)")
     args = parser.parse_args(argv)
@@ -61,6 +71,8 @@ def main(argv: list[str] | None = None) -> None:
         _run_bot()
     elif args.command == "enrol-synthetic":
         asyncio.run(_enrol_synthetic(args.count))
+    elif args.command == "setup-checkpointer":
+        _setup_checkpointer()
     elif args.command == "seed-chunk":
         asyncio.run(_seed_chunk())
     elif args.command == "debug-sentry":

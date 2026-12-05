@@ -13,9 +13,11 @@ from sidis.db.session import Role, role_url
 class DatabaseSettings(BaseSettings):
     """`database_url` is the owner connection: migrations, seeding and the base for role URLs."""
 
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=".env", env_file_encoding="utf-8", extra="ignore", hide_input_in_errors=True
+    )
 
-    database_url: str = "postgresql+psycopg:///sidis"
+    database_url: str = Field(default="postgresql+psycopg:///sidis", repr=False)
     tutor_database_url: str | None = Field(default=None, repr=False)
     commit_database_url: str | None = Field(default=None, repr=False)
     gateway_database_url: str | None = Field(default=None, repr=False)
@@ -28,8 +30,6 @@ class DatabaseSettings(BaseSettings):
 
 
 class Settings(DatabaseSettings):
-    model_config = SettingsConfigDict(hide_input_in_errors=True)
-
     telegram_bot_token: SecretStr
     telegram_api_base: str = "https://api.telegram.org"
     redis_url: str = "redis://127.0.0.1:6379/0"
