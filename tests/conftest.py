@@ -9,7 +9,7 @@ from tools.live import dbenv
 
 from sidis.db.engine import make_engine, make_sessions
 from sidis.db.session import Role, role_url
-from tests.acl import ROLES, AclGuard, Scope, lock_template_copies
+from tests.acl import ROLES, AclGuard, Scope, serialize_cluster_changes
 
 TEST_DB = f"sidis_test_{dbenv.worktree_name()}"
 REDIS_PREFIX = f"test:{dbenv.worktree_name()}:"
@@ -18,7 +18,7 @@ RUN_SCOPE = Scope(ROLES, TEST_DB, prefix=os.path.commonprefix(ROLES))
 
 
 def pytest_configure(config: pytest.Config) -> None:
-    lock_template_copies()
+    serialize_cluster_changes()
     config.pluginmanager.register(AclGuard(RUN_SCOPE), "acl-guard")
 
 

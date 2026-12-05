@@ -22,6 +22,7 @@ Snapshots take `GUARD_LOCK` shared. A test that must perturb the cluster on purp
 exclusively (`exclusive_guard_lock`), so a concurrent suite never reads its transient state.
 """
 
+import functools
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -30,6 +31,7 @@ from typing import Any
 import psycopg
 import pytest
 from _pytest.outcomes import Skipped, XFailed
+from alembic import command
 from tools.live import dbenv
 
 from sidis.db.session import RAW_ROLE, Role
@@ -42,6 +44,7 @@ ROLES = (*(role.value for role in Role), RAW_ROLE)
 
 GUARD_LOCK = 270527
 TEMPLATE_LOCK = 270528
+ROLE_LOCK = 270529
 SCRATCH_DATABASES = ("sidis_test_", "sidis_live_", "sidis_guard_")
 
 
@@ -76,18 +79,30 @@ def exclusive_guard_lock() -> Iterator[None]:
         yield
 
 
-def lock_template_copies() -> None:
-    """Make `dbenv.create_database` wait while a guard reads template1, which blocks the copy."""
-    create = dbenv.create_database
-    if getattr(create, "template_locked", False):
-        return
+def serialized(function: Callable[..., Any], key: int) -> Callable[..., Any]:
+    """`function`, holding the advisory lock `key` for the call. Wrapping twice adds nothing."""
+    if getattr(function, "serialized", False):
+        return function
 
-    def locked(name: str) -> None:
-        with advisory_lock(TEMPLATE_LOCK):
-            create(name)
+    @functools.wraps(function)
+    def call(*args: Any, **kwargs: Any) -> Any:
+        with advisory_lock(key):
+            return function(*args, **kwargs)
 
-    locked.template_locked = True  # type: ignore[attr-defined]
-    dbenv.create_database = locked
+    call.serialized = True  # type: ignore[attr-defined]
+    return call
+
+
+def serialize_cluster_changes() -> None:
+    """Make suites that share one cluster take turns at what they cannot do at the same time.
+
+    `CREATE DATABASE` fails while another session reads its template, which the guard does for a
+    moment. The migrations alter the same roles, and two `ALTER ROLE` at once fail with `tuple
+    concurrently updated`. Tests call both through `dbenv` and `alembic.command`, so wrap those.
+    """
+    dbenv.create_database = serialized(dbenv.create_database, TEMPLATE_LOCK)
+    command.upgrade = serialized(command.upgrade, ROLE_LOCK)
+    command.downgrade = serialized(command.downgrade, ROLE_LOCK)
 
 
 def who(oid_column: str) -> str:
