@@ -5,6 +5,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
 
+from sidis.admin.bot import make_admin_bot
 from sidis.config import Settings, guard_test_only_settings
 from sidis.db.engine import make_engine, make_sessions
 from sidis.gateway.handlers import Gateway, make_deliver
@@ -89,6 +90,10 @@ async def run(settings: Settings) -> None:
             for learner_key in await inbox.learners():
                 workers.notify(learner_key)
             log.info("startup complete")
+            admin = make_admin_bot(settings)
+            if admin:
+                dispatcher.shutdown.register(admin.begin_shutdown)
+                admin.start(settings.polling_timeout)
             try:
                 await dispatcher.start_polling(
                     bot,
@@ -97,8 +102,14 @@ async def run(settings: Settings) -> None:
                     allowed_updates=["message"],
                 )
             finally:
-                scheduler.shutdown(wait=False)
-                await workers.close()
+                try:
+                    if admin:
+                        await admin.shutdown()
+                finally:
+                    try:
+                        scheduler.shutdown(wait=False)
+                    finally:
+                        await workers.close()
     finally:
         observability.flush()
         await bot.session.close()

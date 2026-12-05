@@ -38,6 +38,7 @@ class Settings(BaseSettings):
     redis_url: str = "redis://127.0.0.1:6379/0"
     redis_prefix: str = "sidis:"
     log_pepper: SecretStr
+    admin_telegram_bot_token: SecretStr | None = None
     max_concurrent_learners: int = 8
     recursion_limit: int = 25
     reply_max_chars: int = 4000
