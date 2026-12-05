@@ -30,7 +30,7 @@ async def test_worker_acks_queued_entries_without_a_turn_after_withdrawal(
     assert harness.learner is not None
     key = harness.learner.learner_key
     inbox = Inbox(redis_client, REDIS_PREFIX, 10)
-    runner = TurnRunner(harness.graph, inbox, harness.sessions)
+    runner = TurnRunner(harness.graph, inbox, harness.sessions, _no_typing, 4)
     workers = Workers(inbox, runner.run, 1)
     for update_id in (1, 2, 3):
         await inbox.receive(key, entry(update_id))
@@ -55,7 +55,7 @@ async def test_startup_recovery_acks_without_a_turn_after_withdrawal(
     assert harness.learner is not None
     key = harness.learner.learner_key
     inbox = Inbox(redis_client, REDIS_PREFIX, 10)
-    runner = TurnRunner(harness.graph, inbox, harness.sessions)
+    runner = TurnRunner(harness.graph, inbox, harness.sessions, _no_typing, 4)
     await inbox.receive(key, entry(1))
     await withdraw(harness.sessions, key, datetime.now(UTC))
     await runner.recover_all()
@@ -71,8 +71,12 @@ async def test_active_consent_still_runs_the_turn(
     assert harness.learner is not None
     key = harness.learner.learner_key
     inbox = Inbox(redis_client, REDIS_PREFIX, 10)
-    runner = TurnRunner(harness.graph, inbox, harness.sessions)
+    runner = TurnRunner(harness.graph, inbox, harness.sessions, _no_typing, 4)
     await inbox.receive(key, entry(1))
     await runner.recover_all()
     assert await inbox.learners() == []
     assert len(harness.delivered) == 1
+
+
+async def _no_typing(_: str) -> None:
+    return None

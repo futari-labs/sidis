@@ -1,4 +1,5 @@
 import json
+import logging
 from dataclasses import asdict, dataclass
 from enum import StrEnum
 
@@ -6,6 +7,8 @@ import redis.asyncio as aioredis
 
 SEEN_TTL_SECONDS = 24 * 3600
 RATE_WINDOW_SECONDS = 60
+
+log = logging.getLogger(__name__)
 
 # One atomic step marks the update seen, counts it against the learner's rate window, and appends
 # it. The count runs only when `seen` is newly set, so a redelivered update never counts twice,
@@ -36,6 +39,7 @@ end
 if redis.call('LLEN', KEYS[1]) == 0 then
   redis.call('SREM', KEYS[2], ARGV[1])
 end
+redis.call('DEL', KEYS[3], KEYS[4])
 return 1
 """
 
@@ -66,6 +70,12 @@ class Inbox:
 
     def _inbox_key(self, learner_key: str) -> str:
         return f"{self._prefix}inbox:{learner_key}"
+
+    def _attempts_key(self, update_id: int) -> str:
+        return f"{self._prefix}attempts:{update_id}"
+
+    def _error_key(self, update_id: int) -> str:
+        return f"{self._prefix}attempt_error:{update_id}"
 
     @property
     def _learners_key(self) -> str:
@@ -99,9 +109,39 @@ class Inbox:
 
     async def ack(self, learner_key: str, update_id: int) -> None:
         await self._ack(
-            keys=[self._inbox_key(learner_key), self._learners_key],
+            keys=[
+                self._inbox_key(learner_key),
+                self._learners_key,
+                self._attempts_key(update_id),
+                self._error_key(update_id),
+            ],
             args=[learner_key, update_id],
         )
+
+    async def begin_attempt(self, update_id: int) -> int:
+        async with self._client.pipeline(transaction=True) as pipe:
+            pipe.incr(self._attempts_key(update_id))
+            pipe.expire(self._attempts_key(update_id), SEEN_TTL_SECONDS)
+            count, _ = await pipe.execute()
+        return int(count)
+
+    async def record_error(self, update_id: int, error_type: str) -> None:
+        await self._client.set(self._error_key(update_id), error_type, ex=SEEN_TTL_SECONDS)
+
+    async def abandon(self, learner_key: str, entry: InboxEntry) -> None:
+        attempts = await self.attempts(entry.update_id)
+        error_type = await self._client.get(self._error_key(entry.update_id)) or "unknown"
+        log.error(
+            "turn abandoned learner=%s update_id=%s attempts=%s error=%s",
+            learner_key,
+            entry.update_id,
+            attempts,
+            error_type,
+        )
+        await self.ack(learner_key, entry.update_id)
+
+    async def attempts(self, update_id: int) -> int:
+        return int(await self._client.get(self._attempts_key(update_id)) or 0)
 
     async def learners(self) -> list[str]:
         return sorted(await self._client.smembers(self._learners_key))

@@ -35,13 +35,14 @@ After the 16 buildable PRs land:
 | 13 | `tester` | no | yes (interaction, real identity) | 01, 02 |
 | 08 | `gateway` | no | yes (interaction) | 01, 02 |
 | 09 | `admin` | no | yes (interaction) | 01, 02, 13 |
+| 26 | `recovery` | no | yes (operator asked) | 01, 24 |
 | 25 | `undelivered` | yes | yes | 01, 02 |
 | 10 | `boundaries` | yes | yes | 25, 02 |
 | 11 | `guards` | yes | yes | 10, 02, 03, 05 |
 | 12 | `revise` | yes | yes | 11, 02 |
 | 14 to 22 | blocked PRs | see [Blocked PRs](#blocked-prs) | | |
 
-PR 13 was added after the first draft. PRs 23, 24, and 25 were added on 2026-12-05 from issues #6 to #12. Each keeps its id so that the other ids stay stable. PR 13 lands before 09. PR 23 lands before 02, because 02 adds the first CHECK constraints and 23 keeps their violation details out of the log. PR 25 lands after 02 so that its migration stacks on 02's, and it takes the next place in the safety chain, before 10.
+PR 13 was added after the first draft. PRs 23, 24, and 25 were added on 2026-12-05 from issues #6 to #12. Each keeps its id so that the other ids stay stable. PR 13 lands before 09. PR 23 lands before 02, because 02 adds the first CHECK constraints and 23 keeps their violation details out of the log. PR 25 lands after 02 so that its migration stacks on 02's, and it takes the next place in the safety chain, before 10. PR 26 was added on 2026-12-05 from issue #33 at the operator's request. It lands after 24, which owns `src/sidis/gateway/recovery.py` until it merges.
 
 The operator merges every PR. "Operator review before merge" means the PR also waits for the operator's review of the change itself, as the playbook requires for interaction changes and safety-critical PRs.
 
@@ -60,6 +61,7 @@ flowchart LR
   P02 --> P13[13 tester]
   P02 --> P08[08 gateway]
   P13 --> P09[09 admin]
+  P24 --> P26[26 recovery]
   P02 --> P25["25 undelivered ⚠"]
   P02 --> P10["10 boundaries ⚠"]
   P01 -. safety chain .-> P25
@@ -75,6 +77,7 @@ flowchart LR
 
 - **Independent after 01.** PRs 23, 02, 03, 04, 05, 06, 07, and 24 each branch from trunk once 01 merges. They run in parallel. PR 02 may be built before 23 merges, but it lands after 23: its owner rebases onto a trunk that contains 23 before merge prep.
 - **Wait for 02.** PRs 13, 08, 25, and 10 need the full schema. PR 09 also waits for 13, because 13 adds `ADMIN_TELEGRAM_IDS`.
+- **Wait for 24.** PR 26 changes the recovery decision that PR 24 also edits.
 - **Safety chain.** 01, then 25, then 10, then 11, then 12. Each blocked safety-critical PR joins the end of the chain when its spec arrives.
 
 ### Files each PR may touch
@@ -94,6 +97,7 @@ A PR that needs a file outside its row stops and reports the conflict. Shared re
 | 24 | `src/sidis/gateway/workers.py`, `src/sidis/gateway/recovery.py`, `src/sidis/gateway/inbox.py`, retry settings in `src/sidis/config.py`, one fault hook in `src/sidis/crashpoints.py`, `tests/gateway/test_retry.py`, `tools/live/scenarios/retry.py` |
 | 13 | `src/sidis/admin/enrol.py`, `src/sidis/gateway/testers.py`, one call in `src/sidis/gateway/whitelist.py`, `ADMIN_TELEGRAM_IDS` in `src/sidis/config.py` and `.env.example`, `tests/tester/`, `tools/live/scenarios/tester.py`, `docs/testing-with-telegram.md` |
 | 08 | `src/sidis/gateway/consent.py`, the rate count in `src/sidis/gateway/inbox.py`, the consent re-check in `src/sidis/gateway/turns.py`, one call each in `src/sidis/gateway/whitelist.py`, `consent_allows_service` in `src/sidis/db/rules.py`, `tests/gateway/`, `tools/live/scenarios/gateway.py` |
+| 26 | `src/sidis/gateway/recovery.py`, one crash point in `src/sidis/crashpoints.py` and its call site, `tests/gateway/test_recovery.py`, `tools/live/scenarios/crash.py` (one added row) |
 | 09 | `src/sidis/admin/bot.py`, `src/sidis/admin/views.py`, `tests/admin/`, `tools/live/scenarios/admin.py`, `tools/fake_telegram/` (second token) |
 | 25 | `docs/specs/schema.md`, `docs/specs/CHANGES.md`, `alembic/versions/0003_*`, the `turn_status` enum in `src/sidis/db/`, `src/sidis/db/rules.py` (one rule), `src/sidis/gateway/handlers.py` (`deliver`), `src/sidis/graph/build.py` (`send`), `src/sidis/graph/state.py`, `src/sidis/graph/commit.py`, `tools/fake_telegram/` (a refusal mode), `tests/graph/test_undelivered.py`, `tools/live/scenarios/undelivered.py` |
 | 10 | `src/sidis/db/roles.sql`, `src/sidis/db/session.py`, `src/sidis/examiner/__init__.py` (empty), `.importlinter`, `tests/invariants/`, `tools/live/scenarios/boundaries.py`, `tools/live/blobs.py`, `tests/tools/test_blob_leaks.py` |
@@ -388,6 +392,21 @@ A crash inside the `commit` transaction rolls the transaction back, so recovery 
 - [ ] **Live.** Scenario `admin`: the fake server serves both tokens. Seed 2 synthetic `EscalationItem` rows. The admin sends `/status` and `/escalations`. A non-admin sends `/status` to the admin bot. A learner keeps messaging the student bot throughout. Pass when the admin gets both answers with 2 open items listed, the non-admin gets no outbound call, and the learner gets every reply.
 - [ ] **Perf.** Applies. The admin bot shares the student bot's event loop. Measure student replies while the admin bot polls.
 - [ ] **Review gate.** Adds an interaction. Waits for operator review.
+
+### 26 `recovery`
+
+- [ ] **Depends on.** 01 and 24 merged. Closes issue #33.
+- [ ] **Change.**
+  - [ ] `recover()` returns Complete only when the thread's latest checkpoint shows the graph finished for the head entry's `update_id`. A checkpoint written before any node ran, such as LangGraph's first checkpoint of a run (source `input`), returns Resume or Start, never Complete. The only edge to `__end__` comes from `commit`, so a finished run proves `commit` ran.
+  - [ ] A crash point between the first checkpoint and `input_guard` joins PR 01's crash table.
+  - [ ] The fix stays in the recovery decision. If it needs a change to `commit`, graph state, or graph wiring, the owner stops and reports, because that would make the PR safety-critical.
+- [ ] **Result you see.** A crash at any point before `commit` finishes ends in exactly one reply and rows written once. No message is acknowledged without a reply.
+- [ ] **Unit.**
+  - [ ] A table test of `recover()` over checkpoints from each crash point, built by running the real graph, not hand-made snapshots. The first checkpoint of a run returns Resume or Start.
+  - [ ] Each existing crash-table row keeps its decision.
+- [ ] **Live.** The crash scenario gains the new crash point. Pass when the restarted bot sends exactly one reply, LEARNER and TEACHER rows exist once, and the inbox is empty. Repeat the crash flow from issue #33 20 times on the PR and 20 times on `main`. Pass when the PR loses no message and `main` loses at least one, which shows the check can see the bug.
+- [ ] **Perf.** n/a. The change runs once per recovered turn at startup, not on the reply path.
+- [ ] **Review gate.** The operator asked for this fix. Waits for operator review.
 
 ### 25 `undelivered` ⚠ safety-critical
 
