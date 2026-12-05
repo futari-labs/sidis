@@ -437,8 +437,8 @@ A crash inside the `commit` transaction rolls the transaction back, so recovery 
 
 - [ ] **Depends on.** 25 and 02 merged, and no other safety-critical PR open.
 - [ ] **Change.** `src/sidis/db/roles.sql` creates five roles.
-  - `sidis_tutor` has SELECT on learner tables.
-  - `sidis_commit` has INSERT and UPDATE on learner-state tables, except INSERT only on `state_transition_audit`, `competence_evidence`, and `affective_cue`, which `docs/specs/schema.md` §1 calls append-only. A test shows an UPDATE or DELETE on each of those three tables through the commit engine raises a permission error.
+  - `sidis_tutor` has SELECT on `learning_chunk` and `learner_chunk_state`, the only tables `load_state` reads (PR 27 narrowed it from every learner table; a later PR adds a table back with the call site that reads it).
+  - `sidis_commit` has SELECT, INSERT and UPDATE on `session`, and INSERT only on `conversation_turn`, `sentinel_review`, `learner_chunk_state`, `escalation_item`, `state_transition_audit`, `competence_evidence`, and `affective_cue`. No call site updates `learner_chunk_state` or `escalation_item`, so PR 27 removed its UPDATE there. `docs/specs/schema.md` §1 calls the last three tables append-only. A test shows an UPDATE or DELETE on each of those three tables through the commit engine raises a permission error.
   - `sidis_enrol` has SELECT, INSERT and UPDATE on `Learner`, `ConsentRecord`, and `identity.IdentityMap` only (decision 9). Enrolment reads these tables to stay idempotent and to revoke testers.
   - `sidis_gateway` and `sidis_enrol` are the only roles that can read `identity`.
   - `sidis_examiner` has no access to learner tables.

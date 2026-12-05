@@ -15,31 +15,38 @@ REDIS_PREFIX = f"test:{dbenv.worktree_name()}:"
 
 # What the migrations set, taken once the test database exists. Roles are cluster-wide and a later
 # migration in a scratch database resets a role attribute, so each test is checked against it as
-# well as the whole session, and the failure names the test that changed it.
+# well as the whole session. The test that first leaves a new difference fails, and a test that
+# only inherits that difference does not.
 migrated_acls: list[tuple[str, ...]] | None = None
+reported_acls: list[tuple[str, ...]] | None = None
 
 
 @pytest.fixture(scope="session")
 def database_url() -> Iterator[str]:
-    global migrated_acls
+    global migrated_acls, reported_acls
     dbenv.create_database(TEST_DB)
     try:
         dbenv.migrate(TEST_DB)
-        migrated_acls = acls(TEST_DB)
+        migrated_acls = reported_acls = acls(TEST_DB)
         yield dbenv.database_url(TEST_DB)
         now = acls(TEST_DB)
         assert now == migrated_acls, f"the run changed the ACLs: {acl_changes(migrated_acls, now)}"
     finally:
-        migrated_acls = None
+        migrated_acls = reported_acls = None
         dbenv.drop_database(TEST_DB)
 
 
 @pytest.fixture(autouse=True)
 def test_leaves_the_acls_as_migrated() -> Iterator[None]:
+    global reported_acls
     yield
     if migrated_acls is not None:
         now = acls(TEST_DB)
-        assert now == migrated_acls, f"this test changed the ACLs: {acl_changes(migrated_acls, now)}"
+        if now != reported_acls:
+            reported_acls = now
+            if now != migrated_acls:
+                changes = acl_changes(migrated_acls, now)
+                pytest.fail(f"this test left the ACLs different from the migrations: {changes}")
 
 
 def truncate_all() -> None:
