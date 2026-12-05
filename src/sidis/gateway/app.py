@@ -1,3 +1,4 @@
+import asyncio
 import logging
 
 import redis.asyncio as aioredis
@@ -5,6 +6,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
 
+from sidis.admin.bot import make_admin_bot
 from sidis.config import Settings, guard_test_only_settings
 from sidis.db.engine import make_engine, make_sessions
 from sidis.gateway.handlers import Gateway, make_deliver
@@ -75,6 +77,8 @@ async def run(settings: Settings) -> None:
             for learner_key in await inbox.learners():
                 workers.notify(learner_key)
             log.info("startup complete")
+            admin = make_admin_bot(settings)
+            admin_task = asyncio.create_task(admin.run(settings.polling_timeout)) if admin else None
             try:
                 await dispatcher.start_polling(
                     bot,
@@ -83,6 +87,10 @@ async def run(settings: Settings) -> None:
                     allowed_updates=["message"],
                 )
             finally:
+                if admin and admin_task:
+                    admin_task.cancel()
+                    await asyncio.gather(admin_task, return_exceptions=True)
+                    await admin.close()
                 scheduler.shutdown(wait=False)
                 await workers.close()
     finally:

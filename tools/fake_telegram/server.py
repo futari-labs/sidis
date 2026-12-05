@@ -1,7 +1,7 @@
 import asyncio
 import time
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Self
 
 from aiogram.methods import GetMe
 from aiogram.methods.base import Response
@@ -58,6 +58,14 @@ class FakeTelegram:
         self._wake = asyncio.Event()
         self._runner: web.AppRunner | None = None
         self.port = 0
+        self.admin_token: str | None = None
+        self.admin: Self | None = None
+
+    def enable_admin(self, token: str) -> Self:
+        """Serve a second bot on this port. Its updates and call log are separate."""
+        self.admin_token = token
+        self.admin = FakeTelegram()
+        return self.admin
 
     @property
     def base_url(self) -> str:
@@ -120,6 +128,11 @@ class FakeTelegram:
     async def _bot_api(self, request: web.Request) -> web.Response:
         method = request.match_info["method"]
         params = {k: str(v) for k, v in (await request.post()).items()}
+        if self.admin is not None and request.match_info["token"] == self.admin_token:
+            return await self.admin._serve(method, params)
+        return await self._serve(method, params)
+
+    async def _serve(self, method: str, params: dict[str, str]) -> web.Response:
         call = self._record(method, params)
         if method == "getUpdates":
             return await self._get_updates(call)
