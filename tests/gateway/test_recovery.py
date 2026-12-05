@@ -1,6 +1,8 @@
 import asyncio
+import logging
 import multiprocessing
 import os
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,7 +22,7 @@ from sidis.db.models import ConversationTurn, SentinelReview, TurnRole
 from sidis.gateway.inbox import Inbox, InboxEntry
 from sidis.gateway.recovery import Complete, Decision, Resume, Start, ThreadView, recover
 from sidis.gateway.turns import TurnRunner
-from sidis.graph.build import build_graph
+from sidis.graph.build import NODE_NAMES, build_graph
 from sidis.graph.checkpoint import open_checkpointer
 from sidis.graph.deps import GraphDeps
 from tests.conftest import REDIS_PREFIX
@@ -141,6 +143,7 @@ async def test_recovery_over_real_crash_snapshots(
     redis_client: aioredis.Redis,
     database_url: str,
     tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
     row: Row,
 ) -> None:
     learner_key = harness.learner.learner_key
@@ -178,7 +181,9 @@ async def test_recovery_over_real_crash_snapshots(
     async def typing(key: str) -> None:
         typed.append(key)
 
+    caplog.set_level(logging.INFO, logger="sidis.gateway.turns")
     await TurnRunner(harness.graph, inbox, harness.sessions, typing, MAX_ATTEMPTS).recover_all()
+    assert set(re.findall(r"node=(\w+) ", caplog.text)) <= set(NODE_NAMES)
 
     replies = len(harness.delivered) - replies_before + len(sends.read_text().splitlines())
     assert replies == row.replies
