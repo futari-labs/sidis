@@ -6,6 +6,7 @@ from typing import Literal, get_args
 CrashPoint = Literal[
     "before_receipt",
     "after_receipt",
+    "after_input_checkpoint",
     "mid_graph",
     "during_send",
     "after_send",

@@ -22,6 +22,9 @@ from sidis.observability import learner_scope, turn_metadata
 
 log = logging.getLogger(__name__)
 
+# LangGraph adds this key, not a node, to an update replayed from a task's saved writes.
+CACHED_UPDATE_KEY = "__metadata__"
+
 
 class TurnRunner:
     def __init__(
@@ -81,7 +84,7 @@ class TurnRunner:
                     if mode == "tasks" and "result" not in chunk:
                         turn_fault(entry.update_id, attempt, chunk["name"])
                     elif mode == "updates":
-                        for node in chunk:
+                        for node in (name for name in chunk if name != CACHED_UPDATE_KEY):
                             log.info(
                                 "node=%s learner=%s update_id=%s",
                                 node,

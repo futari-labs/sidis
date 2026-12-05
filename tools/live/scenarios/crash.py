@@ -1,6 +1,7 @@
 import asyncio
 from dataclasses import dataclass
 
+from langgraph.types import StateSnapshot
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from sidis.db.engine import make_engine
@@ -25,7 +26,7 @@ async def no_commit(state: TurnState) -> TurnState:
     return {}
 
 
-async def thread_next(env: LiveEnv, learner_key: str) -> tuple[str, ...]:
+async def thread_snapshot(env: LiveEnv, learner_key: str) -> StateSnapshot:
     engine = make_engine(env.database_url)
     try:
         async with open_checkpointer(role_url(env.database_url, Role.CHECKPOINT)) as saver:
@@ -33,8 +34,7 @@ async def thread_next(env: LiveEnv, learner_key: str) -> tuple[str, ...]:
                 tutor_sessions=async_sessionmaker(engine), commit=no_commit, deliver=no_delivery
             )
             graph = build_graph(deps, saver)
-            snapshot = await graph.aget_state({"configurable": {"thread_id": learner_key}})
-            return tuple(snapshot.next)
+            return await graph.aget_state({"configurable": {"thread_id": learner_key}})
     finally:
         await engine.dispose()
 
@@ -49,14 +49,21 @@ async def wait_polling(env: LiveEnv, since: int = 0) -> None:
     )
 
 
+async def crash_bot(
+    env: LiveEnv, crash_at: str, extra_env: dict[str, str] | None = None
+) -> BotProcess:
+    first = env.start_bot(crash_at=crash_at, extra_env=extra_env)
+    code = await first.wait_exit(20)
+    if code != CRASH_EXIT:
+        raise RuntimeError(f"bot did not crash at {crash_at}: exit code {code}")
+    return first
+
+
 async def crash_then_restart(
     env: LiveEnv, crash_at: str, extra_env: dict[str, str] | None = None
 ) -> tuple[BotProcess, BotProcess, int]:
-    first = env.start_bot(crash_at=crash_at, extra_env=extra_env)
-    code = await first.wait_exit(20)
+    first = await crash_bot(env, crash_at, extra_env)
     first_calls = len(env.fake.calls)
-    if code != CRASH_EXIT:
-        raise RuntimeError(f"bot did not crash at {crash_at}: exit code {code}")
     second = env.start_bot()
     return first, second, first_calls
 
@@ -209,7 +216,9 @@ async def after_crash_run(point: str) -> list[Check]:
     async with live_env(point) as env:
         a = await env.enrol("A")
         env.fake.inject(a.telegram_user_id, "hello", 1)
-        _, second, _ = await crash_then_restart(env, f"{point}:1")
+        await crash_bot(env, f"{point}:1")
+        crashed = await thread_snapshot(env, a.learner_key)
+        second = env.start_bot()
         await env.fake.wait_until(lambda: env.fake.sent_to(a.telegram_user_id), 15)
         await env.fake.wait_until(
             lambda: (
@@ -264,6 +273,25 @@ async def after_crash_run(point: str) -> list[Check]:
                     str(runs),
                 )
             )
+        if point == "after_input_checkpoint":
+            checks.append(
+                Check(
+                    "the crash left only the input checkpoint for u1, with an empty next",
+                    crashed.metadata.get("source") == "input"
+                    and crashed.next == ()
+                    and crashed.values.get("update_id") == 1,
+                    f"source={crashed.metadata.get('source')} next={crashed.next}",
+                )
+            )
+            checks.append(
+                Check(
+                    "recovery logs Resume for A and runs the turn from input_guard",
+                    f"decision=Resume learner={a.learner_key} update_id=1 origin=startup"
+                    in second_log
+                    and runs.get(1, [])[:1] == ["input_guard"],
+                    str(runs),
+                )
+            )
         if point == "before_inbox_ack":
             checks.append(
                 Check(
@@ -274,7 +302,10 @@ async def after_crash_run(point: str) -> list[Check]:
                 )
             )
         checks.append(
-            Check("A's thread state has an empty next", await thread_next(env, a.learner_key) == ())
+            Check(
+                "A's thread state has an empty next",
+                (await thread_snapshot(env, a.learner_key)).next == (),
+            )
         )
         checks.append(Check("A's inbox is empty", await inbox_length(env, a.learner_key) == 0))
         checks = [Check(f"{point}: {c.name}", c.ok, c.detail) for c in checks]
@@ -284,6 +315,12 @@ async def after_crash_run(point: str) -> list[Check]:
 @scenario
 async def slice_crash_after_send() -> list[Check]:
     checks: list[Check] = []
-    for point in ("after_send", "after_commit_tx", "before_inbox_ack", "during_send"):
+    for point in (
+        "after_send",
+        "after_commit_tx",
+        "before_inbox_ack",
+        "during_send",
+        "after_input_checkpoint",
+    ):
         checks += await after_crash_run(point)
     return checks
