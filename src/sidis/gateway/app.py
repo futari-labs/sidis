@@ -18,6 +18,9 @@ from sidis.graph.commit import open_commit
 from sidis.graph.deps import GraphDeps
 from sidis.logsafe import install as install_logsafe
 from sidis.observability import ObservabilitySettings, init_observability
+from sidis.review.hold import hold_delivery
+from sidis.review.prune import CheckpointPruner
+from sidis.review.scheduler import start_scheduler
 
 log = logging.getLogger(__name__)
 
@@ -42,12 +45,15 @@ async def run(settings: Settings) -> None:
             open_checkpointer(settings.url_for(Role.CHECKPOINT)) as checkpointer,
             open_commit(settings.url_for(Role.COMMIT)) as commit,
         ):
+            deliver = make_deliver(bot, sessions, settings.admin_telegram_ids)
+            if settings.test_hold_delivery_for:
+                deliver = hold_delivery(deliver, settings.test_hold_delivery_for)
             graph = build_graph(
                 GraphDeps(
                     tutor_sessions=make_sessions(tutor),
                     commit=commit,
                     probe_load_state_write=settings.test_load_state_write,
-                    deliver=make_deliver(bot, sessions),
+                    deliver=deliver,
                     reply_max_chars=settings.reply_max_chars,
                     recursion_limit=settings.recursion_limit,
                 ),
@@ -63,9 +69,18 @@ async def run(settings: Settings) -> None:
                 workers.notify,
                 settings.log_pepper.get_secret_value(),
                 settings.test_gateway_handler_delay,
+                settings.admin_telegram_ids,
             )
             dispatcher = Dispatcher()
             dispatcher.include_router(gateway.router())
+            scheduler = await start_scheduler(
+                CheckpointPruner(
+                    checkpointer.conn,  # type: ignore[arg-type]
+                    inbox,
+                    settings.checkpoint_prune_min_age_seconds,
+                ),
+                settings.checkpoint_prune_interval_seconds,
+            )
             await runner.recover_all()
             for learner_key in await inbox.learners():
                 workers.notify(learner_key)
@@ -78,6 +93,7 @@ async def run(settings: Settings) -> None:
                     allowed_updates=["message"],
                 )
             finally:
+                scheduler.shutdown(wait=False)
                 await workers.close()
     finally:
         observability.flush()

@@ -8,6 +8,7 @@ from tools.live import dbenv
 
 from sidis.db.engine import make_engine, make_sessions
 from sidis.db.session import Role, role_url
+from tests.acl import acls
 
 TEST_DB = f"sidis_test_{dbenv.worktree_name()}"
 REDIS_PREFIX = f"test:{dbenv.worktree_name()}:"
@@ -16,9 +17,13 @@ REDIS_PREFIX = f"test:{dbenv.worktree_name()}:"
 @pytest.fixture(scope="session")
 def database_url() -> Iterator[str]:
     dbenv.create_database(TEST_DB)
-    dbenv.migrate(TEST_DB)
-    yield dbenv.database_url(TEST_DB)
-    dbenv.drop_database(TEST_DB)
+    try:
+        dbenv.migrate(TEST_DB)
+        migrated = acls(TEST_DB)
+        yield dbenv.database_url(TEST_DB)
+        assert acls(TEST_DB) == migrated, "a test changed the ACLs the migrations set"
+    finally:
+        dbenv.drop_database(TEST_DB)
 
 
 def truncate_all() -> None:

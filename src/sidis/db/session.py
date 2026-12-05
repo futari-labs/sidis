@@ -36,6 +36,9 @@ class WrongRoleError(RuntimeError):
     pass
 
 
+CREDENTIAL_QUERY_KEYS = ("user", "password", "passfile", "service")
+
+
 def role_url(database_url: str, role: Role, explicit: str | None = None) -> str:
     """The explicit URL, else `database_url` with its user swapped for the role and no password."""
     if explicit:
@@ -47,7 +50,7 @@ def role_url(database_url: str, role: Role, explicit: str | None = None) -> str:
         host=base.host,
         port=base.port,
         database=base.database,
-        query=base.query,
+        query={k: v for k, v in base.query.items() if k not in CREDENTIAL_QUERY_KEYS},
     )
     return url.render_as_string(hide_password=False)
 

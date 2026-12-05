@@ -14,9 +14,23 @@ from sidis.db.session import ROLE_CHECK_SQL, Role, check_role
 SEARCH_PATH = "-c search_path=langgraph"
 POOL_SIZE = 10
 LATEST_MIGRATION = len(PostgresSaver.MIGRATIONS) - 1
+CHECKPOINT_TABLE_VERBS = {
+    "checkpoint_migrations": ("SELECT",),
+    "checkpoints": ("SELECT", "INSERT", "UPDATE", "DELETE"),
+    "checkpoint_writes": ("SELECT", "INSERT", "UPDATE", "DELETE"),
+    "checkpoint_blobs": ("SELECT", "INSERT", "DELETE"),
+}
+"""The verbs each table's statements need, from `langgraph.checkpoint.postgres` and the pruner.
+
+`checkpoints` and `checkpoint_writes` are upserted with `ON CONFLICT DO UPDATE`, and
+`checkpoint_blobs` with `DO NOTHING`. `checkpoint_migrations` is only read by the readiness check.
+"""
 CHECKPOINT_GRANTS_SQL = (
     "REVOKE ALL ON ALL TABLES IN SCHEMA langgraph FROM sidis_checkpoint",
-    "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA langgraph TO sidis_checkpoint",
+    *(
+        f"GRANT {', '.join(verbs)} ON langgraph.{table} TO sidis_checkpoint"
+        for table, verbs in CHECKPOINT_TABLE_VERBS.items()
+    ),
 )
 
 

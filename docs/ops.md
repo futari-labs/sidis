@@ -50,14 +50,14 @@ stat -f %Lp "$(brew --prefix)/var/db/redis"   # 700
 | `sidis_raw` | `commit`, inside its transaction | insert into `raw.turn_text`, nothing else. It cannot log in |
 | `sidis_enrol` | `sidis enrol-synthetic` | read and write `learner`, `consent_record`, `identity.identity_map` |
 | `sidis_gateway` | receipt and delivery lookups | read `identity.identity_map` and `consent_record` |
-| `sidis_checkpoint` | the LangGraph checkpointer | select, insert, update and delete on the `langgraph` tables. It owns nothing and creates nothing |
+| `sidis_checkpoint` | the LangGraph checkpointer | only the verbs LangGraph and the pruner run: select on `checkpoint_migrations`; select, insert, update, delete on `checkpoints` and `checkpoint_writes`; select, insert, delete on `checkpoint_blobs`. It owns nothing and creates nothing |
 | `sidis_examiner` | the Examiner, later | nothing yet |
 
 `sidis_commit` is a member of `sidis_raw` without inheriting its privileges. `commit` runs `SET LOCAL ROLE sidis_raw` for its one `raw.turn_text` insert, in the same transaction as the `conversation_turn` insert. Outside that statement `sidis_commit` cannot read or write `raw`.
 
-The bot opens one connection pool per role and exits at startup if a pool does not log in as its role (both `session_user` and `current_user`) or logs in as a superuser. An owner login with `?options=-c role=sidis_tutor` fails the check. Each role's URL is `DATABASE_URL` with the user swapped for the role name and no password. `DATABASE_URL` itself (your macOS user, the database owner) is for migrations, `seed-chunk`, `setup-checkpointer` and Alembic.
+The bot opens one connection pool per role and exits at startup if a pool does not log in as its role (both `session_user` and `current_user`) or logs in as a superuser. An owner login with `?options=-c role=sidis_tutor` fails the check. Each role's URL is `DATABASE_URL` with the user swapped for the role name, no password, and no `user` or `password` in the query string. `DATABASE_URL` itself (your macOS user, the database owner) is for migrations, `seed-chunk`, `setup-checkpointer` and Alembic.
 
-The checkpointer tables belong to the owner. `sidis setup-checkpointer` creates or upgrades them and grants `sidis_checkpoint` its four privileges. `setup.sh` and `deploy.sh` run it after `alembic upgrade head`. The bot never creates tables: if they are missing or behind, it refuses to start and says to run that command. Run it by hand after a LangGraph upgrade.
+The checkpointer tables belong to the owner. `sidis setup-checkpointer` creates or upgrades them and grants `sidis_checkpoint` those per-table privileges. `setup.sh` and `deploy.sh` run it after `alembic upgrade head`. The bot never creates tables: if they are missing or behind, it refuses to start and says to run that command. Run it by hand after a LangGraph upgrade.
 
 #### What the roles do not protect
 

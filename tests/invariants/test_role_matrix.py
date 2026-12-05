@@ -39,7 +39,6 @@ READ_ALL = (
     "session",
     "state_transition_audit",
 )
-LANGGRAPH_TABLES = ("checkpoint_blobs", "checkpoint_migrations", "checkpoint_writes", "checkpoints")
 
 Matrix = dict[str, dict[str, set[str]]]
 
@@ -65,7 +64,10 @@ EXPECTED: Matrix = {
         "public.consent_record": {"SELECT"},
     },
     "sidis_checkpoint": {
-        f"langgraph.{t}": {"SELECT", "INSERT", "UPDATE", "DELETE"} for t in LANGGRAPH_TABLES
+        "langgraph.checkpoint_migrations": {"SELECT"},
+        "langgraph.checkpoints": {"SELECT", "INSERT", "UPDATE", "DELETE"},
+        "langgraph.checkpoint_writes": {"SELECT", "INSERT", "UPDATE", "DELETE"},
+        "langgraph.checkpoint_blobs": {"SELECT", "INSERT", "DELETE"},
     },
     "sidis_examiner": {},
     "sidis_raw": {"raw.turn_text": {"INSERT"}},

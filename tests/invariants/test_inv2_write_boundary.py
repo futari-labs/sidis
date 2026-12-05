@@ -66,14 +66,31 @@ async def refused(sessions: async_sessionmaker, sql: str) -> None:
 
 
 @contextmanager
-def widened(grant: str, revoke: str) -> Iterator[None]:
-    """Seed a control: a committed grant in the test database, undone afterwards."""
-    with psycopg.connect(f"dbname={TEST_DB}", autocommit=True) as conn:
-        conn.execute(grant)  # type: ignore[arg-type]
+def widened(grant: str) -> Iterator[psycopg.Connection]:
+    """Seed a control: a grant that exists only inside a transaction that is rolled back.
+
+    A test never commits a grant, so the ACLs the next test sees are the ones the migrations set.
+    """
+    with psycopg.connect(f"dbname={TEST_DB}") as conn:
         try:
-            yield
+            conn.execute(grant)  # type: ignore[arg-type]
+            yield conn
         finally:
-            conn.execute(revoke)  # type: ignore[arg-type]
+            conn.rollback()
+
+
+def is_allowed_as(conn: psycopg.Connection, role: Role, sql: str) -> bool:
+    """Run `sql` as `role` on the connection that holds the seeded grant, then undo it.
+
+    False only for `insufficient_privilege`. A constraint error means the privilege was there.
+    """
+    try:
+        with conn.transaction(force_rollback=True):
+            conn.execute(f"SET LOCAL ROLE {role.value}")  # type: ignore[arg-type]
+            conn.execute(sql)  # type: ignore[arg-type]
+    except psycopg.Error as error:
+        return error.sqlstate != INSUFFICIENT_PRIVILEGE
+    return True
 
 
 def first_column(table: str) -> str:
@@ -109,13 +126,11 @@ async def test_a_read_only_role_cannot_update_any_table(
 async def test_the_write_probe_sees_a_seeded_gateway_insert_grant(
     role_sessions: Sessions,
 ) -> None:
-    gateway = role_sessions(Role.GATEWAY)
     probe = "INSERT INTO session (session_id, learner_key) VALUES (gen_random_uuid(), 'x')"
-    assert await is_refused(gateway, probe)
-    with widened(
-        "GRANT INSERT ON session TO sidis_gateway", "REVOKE INSERT ON session FROM sidis_gateway"
-    ):
-        assert not await is_refused(gateway, probe)
+    await refused(role_sessions(Role.GATEWAY), probe)
+    with widened("GRANT INSERT ON session TO sidis_gateway") as conn:
+        assert is_allowed_as(conn, Role.GATEWAY, probe)
+    await refused(role_sessions(Role.GATEWAY), probe)
 
 
 @pytest.mark.parametrize("table", APPEND_ONLY)
@@ -158,14 +173,12 @@ async def test_the_commit_role_cannot_write_the_enrolment_tables(
 async def test_the_enrolment_insert_probe_sees_a_seeded_commit_grant(
     role_sessions: Sessions, enrolled: None, table: str
 ) -> None:
-    commit = role_sessions(Role.COMMIT)
     schema = table.rpartition(".")[0] or "public"
     with widened(
-        f"GRANT USAGE ON SCHEMA {schema} TO sidis_commit; GRANT INSERT ON {table} TO sidis_commit",
-        f"REVOKE ALL ON {table} FROM sidis_commit; "
-        f"REVOKE USAGE ON SCHEMA {schema} FROM sidis_commit",
-    ):
-        assert not await is_refused(commit, ENROLMENT_INSERTS[table])
+        f"GRANT USAGE ON SCHEMA {schema} TO sidis_commit; GRANT INSERT ON {table} TO sidis_commit"
+    ) as conn:
+        assert is_allowed_as(conn, Role.COMMIT, ENROLMENT_INSERTS[table])
+    await refused(role_sessions(Role.COMMIT), ENROLMENT_INSERTS[table])
 
 
 @pytest.mark.parametrize("table", COMMIT_WRITES)
@@ -190,6 +203,7 @@ ALLOWED = {
     "commit_engine": {"graph/commit.py"},
     "enrol_engine": {"admin/enrol.py"},
     "make_engine": {"db/session.py", "cli.py"},
+    "create_async_engine": {"db/engine.py"},
     ".database_url": {"config.py", "cli.py"},
     "RAW_ROLE": {"db/session.py", "graph/commit.py"},
     "Role.COMMIT": {"db/session.py", "graph/commit.py", "gateway/app.py"},
@@ -232,6 +246,9 @@ def test_the_commit_and_enrol_engines_each_have_their_one_user() -> None:
 
 SNEAKY = {
     "make_engine": "from sidis.db.engine import make_engine\nmake_engine('x')\n",
+    "create_async_engine": (
+        "from sqlalchemy.ext.asyncio import create_async_engine\ncreate_async_engine('x')\n"
+    ),
     "commit_engine": "from sidis.db.session import commit_engine\n",
     "enrol_engine": "from sidis.db.session import enrol_engine\n",
     ".database_url": "from sidis.config import DatabaseSettings\nDatabaseSettings().database_url\n",
@@ -251,6 +268,32 @@ def test_the_scan_sees_a_seeded_teacher_module(tmp_path: Path, name: str) -> Non
     (tmp_path / "teacher").mkdir()
     (tmp_path / "teacher" / "sneaky.py").write_text(SNEAKY[name])
     assert "teacher/sneaky.py" in users_of(name, tmp_path)
+
+
+OWNER_URL_FUNCTIONS = {"_seed_chunk", "_setup_checkpointer"}
+
+
+def functions_naming_the_owner_url(source: str) -> set[str]:
+    """Functions of a module that read `.database_url`, the owner connection."""
+    return {
+        node.name
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+        and any(
+            isinstance(child, ast.Attribute) and child.attr == "database_url"
+            for child in ast.walk(node)
+        )
+    }
+
+
+def test_only_seeding_and_checkpointer_setup_use_the_owner_url_in_the_cli() -> None:
+    found = functions_naming_the_owner_url((SRC / "cli.py").read_text())
+    assert found == OWNER_URL_FUNCTIONS
+
+
+def test_the_cli_scan_sees_the_owner_engine_in_a_tester_enrolment() -> None:
+    sneaky = "async def _enrol_testers():\n    engine = make_engine(get_settings().database_url)\n"
+    assert functions_naming_the_owner_url(sneaky) == {"_enrol_testers"}
 
 
 def offenders(root: Path) -> dict[str, set[str]]:
@@ -284,10 +327,10 @@ async def test_commit_reaches_raw_text_only_by_switching_to_the_raw_role(
     await refused(commit, RAW_TURN)
     await refused(commit, "SELECT * FROM raw.turn_text")
     with widened(
-        "GRANT USAGE ON SCHEMA raw TO sidis_commit; GRANT INSERT ON raw.turn_text TO sidis_commit",
-        "REVOKE ALL ON raw.turn_text FROM sidis_commit; REVOKE ALL ON SCHEMA raw FROM sidis_commit",
-    ):
-        assert not await is_refused(commit, RAW_TURN)
+        "GRANT USAGE ON SCHEMA raw TO sidis_commit; GRANT INSERT ON raw.turn_text TO sidis_commit"
+    ) as conn:
+        assert is_allowed_as(conn, Role.COMMIT, RAW_TURN)
+    await refused(commit, RAW_TURN)
 
 
 @pytest.mark.parametrize(

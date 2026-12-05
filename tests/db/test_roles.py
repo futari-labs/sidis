@@ -7,6 +7,8 @@ import psycopg
 import pytest
 from alembic import command
 from alembic.config import Config
+from langgraph.checkpoint.postgres import PostgresSaver
+from psycopg.rows import dict_row
 from pydantic import ValidationError
 from pydantic_settings import SettingsConfigDict
 from sqlalchemy.engine import make_url
@@ -18,6 +20,7 @@ from sidis.db.engine import make_engine
 from sidis.db.session import Role, WrongRoleError, check_role, role_url, verify_role
 from sidis.graph import checkpoint
 from sidis.graph.checkpoint import CheckpointerNotReady, open_checkpointer, setup_checkpointer
+from tests.acl import acls
 
 SHORT_URL = "u:ownerpw@h"
 OWNER_URL = "postgresql+psycopg://owner:ownerpw@db.example:5433/sidis?sslmode=require"
@@ -30,6 +33,14 @@ def test_a_role_url_keeps_the_host_and_database_and_drops_the_owner_password() -
     assert (url.host, url.port, url.database) == ("db.example", 5433, "sidis")
     assert url.query == {"sslmode": "require"}
     assert "ownerpw" not in role_url(OWNER_URL, Role.COMMIT)
+
+
+@pytest.mark.parametrize("key", ["password", "user", "passfile", "service"])
+def test_a_role_url_drops_a_credential_carried_in_the_query_string(key: str) -> None:
+    owner = f"postgresql+psycopg://owner@h/sidis?sslmode=require&{key}=s3cret"
+    rendered = role_url(owner, Role.TUTOR)
+    assert "s3cret" not in rendered
+    assert make_url(rendered).query == {"sslmode": "require"}
 
 
 def test_settings_derive_every_role_url_without_the_owner_password() -> None:
@@ -202,38 +213,6 @@ def test_the_checkpoint_role_can_lock_and_delete_as_the_pruner_does(database_url
         conn.commit()
 
 
-ACL_SQL = """
-SELECT 'table', n.nspname || '.' || c.relname, a.grantee::regrole::text, a.privilege_type
-FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace,
-     LATERAL aclexplode(c.relacl) a
-WHERE n.nspname IN ('public', 'identity', 'raw', 'langgraph') AND c.relkind IN ('r', 'p')
-UNION ALL
-SELECT 'column', c.relname || '.' || t.attname, a.grantee::regrole::text, a.privilege_type
-FROM pg_attribute t JOIN pg_class c ON c.oid = t.attrelid
-     JOIN pg_namespace n ON n.oid = c.relnamespace,
-     LATERAL aclexplode(t.attacl) a
-WHERE n.nspname IN ('public', 'identity', 'raw', 'langgraph')
-UNION ALL
-SELECT 'schema', n.nspname, a.grantee::regrole::text, a.privilege_type
-FROM pg_namespace n, LATERAL aclexplode(n.nspacl) a
-WHERE n.nspname IN ('public', 'identity', 'raw', 'langgraph')
-UNION ALL
-SELECT 'default', d.defaclnamespace::regnamespace::text, a.grantee::regrole::text,
-       a.privilege_type
-FROM pg_default_acl d, LATERAL aclexplode(d.defaclacl) a
-WHERE d.defaclnamespace::regnamespace::text IN ('public', 'identity', 'raw', 'langgraph')
-UNION ALL
-SELECT 'member', roleid::regrole::text, member::regrole::text, inherit_option::text
-FROM pg_auth_members WHERE roleid::regrole::text LIKE 'sidis\\_%'
-ORDER BY 1, 2, 3, 4
-"""
-
-
-def acls(name: str) -> list[tuple[str, ...]]:
-    with psycopg.connect(f"dbname={name}") as conn:
-        return conn.execute(ACL_SQL).fetchall()  # type: ignore[arg-type]
-
-
 def test_a_fresh_database_and_an_upgraded_one_end_with_identical_acls(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -258,6 +237,31 @@ def test_the_acl_comparison_sees_a_grant_that_only_one_database_has() -> None:
         with psycopg.connect(f"dbname={b}", autocommit=True) as conn:
             conn.execute("GRANT UPDATE (body) ON raw.turn_text TO sidis_raw")
         assert acls(a) != acls(b)
+
+
+def test_migration_0005_moves_tables_a_runtime_role_created_to_the_owner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = Config(str(dbenv.ROOT / "alembic.ini"))
+    owners = (
+        "SELECT string_agg(DISTINCT tableowner, ',') FROM pg_tables WHERE schemaname = 'langgraph'"
+    )
+    with scratch_database("owned") as name:
+        monkeypatch.setenv("DATABASE_URL", dbenv.database_url(name))
+        command.upgrade(config, "0004")
+        with psycopg.connect(
+            f"dbname={name} user=sidis_checkpoint",
+            autocommit=True,
+            row_factory=dict_row,  # type: ignore[arg-type]
+            options="-c search_path=langgraph",
+        ) as conn:
+            PostgresSaver(conn).setup()  # type: ignore[arg-type]
+        with psycopg.connect(f"dbname={name}") as conn:
+            assert conn.execute(owners).fetchone() == ("sidis_checkpoint",)  # type: ignore[arg-type]
+            owner = conn.execute("SELECT current_user").fetchone()
+        command.upgrade(config, "head")
+        with psycopg.connect(f"dbname={name}") as conn:
+            assert conn.execute(owners).fetchone() == owner  # type: ignore[arg-type]
 
 
 def test_migration_0004_reads_no_file() -> None:
