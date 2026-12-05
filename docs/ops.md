@@ -20,7 +20,7 @@ The script is safe to rerun. Each step prints `ok` or `changed`, and the last li
 2. If Redis is already running with `appendonly no`, runs `CONFIG SET appendonly yes` and waits for the AOF rewrite, so keys already in memory survive the restart. Then renders `ops/redis/sidis.conf` to the Homebrew Redis config (`$(brew --prefix)/etc/redis.conf`) and keeps the stock file once as `redis.conf.stock`. It creates the data directory with mode `0700`. It restarts Redis when the config changed.
 3. Starts Redis and `postgresql@17` with `brew services`.
 4. Creates the database `sidis` (override with `SIDIS_DB_NAME`).
-5. Runs `uv sync --locked` and `alembic upgrade head`. The first migration creates the `identity`, `raw` and `langgraph` schemas.
+5. Runs `uv sync --locked` and `alembic upgrade head`. The first migration creates the `identity`, `raw` and `langgraph` schemas, and migration `0004` creates the six database roles below.
 6. Creates `.env` from `.env.example` with a generated `LOG_PEPPER`, created under `umask 077` (mode `0600`), if `.env` does not exist. It never prints `.env` values.
 7. Creates `logs/` (`0700`) and the log file (`0600`), then installs the launchd plist at `~/Library/LaunchAgents/dev.sidis.plist`. It does not load it.
 
@@ -38,6 +38,30 @@ redis-cli CONFIG GET appendfsync     # everysec
 redis-cli CONFIG GET bind            # 127.0.0.1
 stat -f %Lp "$(brew --prefix)/var/db/redis"   # 700
 ```
+
+### Database roles
+
+`alembic upgrade head` (run by `setup.sh` and `deploy.sh`) creates six login roles and their grants, from `src/sidis/db/roles.sql`. Roles belong to the Postgres cluster, so the migration needs a role that may create roles. The Homebrew superuser (your macOS user) can.
+
+| Role | Used by | May |
+| --- | --- | --- |
+| `sidis_tutor` | `load_state` | read learner tables |
+| `sidis_commit` | the `commit` node | write turn and learner-state tables; insert only into the three append-only tables |
+| `sidis_enrol` | `sidis enrol-synthetic` | read and write `learner`, `consent_record`, `identity.identity_map` |
+| `sidis_gateway` | receipt and delivery lookups | read `identity.identity_map` and `consent_record` |
+| `sidis_checkpoint` | the LangGraph checkpointer | everything in the `langgraph` schema, nothing else |
+| `sidis_examiner` | the Examiner, later | nothing yet |
+
+The bot opens one connection pool per role and exits at startup if a pool does not log in as its role or logs in as a superuser. Each role's URL is `DATABASE_URL` with the user swapped for the role name and no password. `DATABASE_URL` itself (your macOS user) is only for migrations, `seed-chunk` and Alembic.
+
+Homebrew's default `pg_hba.conf` trusts local connections, so the defaults work with no password. If you tighten it to `scram-sha-256`, give each role a password by hand and put the full URLs in `.env` (mode `0600`):
+
+```
+psql -d postgres -c "ALTER ROLE sidis_commit PASSWORD '...'"
+COMMIT_DATABASE_URL=postgresql+psycopg://sidis_commit:...@localhost/sidis
+```
+
+Do the same for `TUTOR_`, `GATEWAY_`, `CHECKPOINT_` and `ENROL_DATABASE_URL`. Never commit a password. Roll back a migration with `alembic downgrade 0003`: it revokes the grants in this database and leaves the roles in place.
 
 ### Known gap: pgvector
 
