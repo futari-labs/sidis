@@ -100,6 +100,10 @@ class Turn:
     sent_to_telegram: int
 
 
+async def _no_typing(_: str) -> None:
+    return None
+
+
 @pytest.fixture
 async def one_turn(
     database_url: str,
@@ -133,7 +137,7 @@ async def one_turn(
             queued = await redis_dump(redis_client)
             entry = await inbox.head(learner.learner_key)
             assert entry is not None
-            await TurnRunner(graph, inbox).run(learner.learner_key, entry)
+            await TurnRunner(graph, inbox, _no_typing, 4).run(learner.learner_key, entry)
         yield Turn(
             learner=learner,
             logs=caplog.text,
