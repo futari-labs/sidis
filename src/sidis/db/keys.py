@@ -6,6 +6,7 @@ SIDIS_NS = uuid.UUID("5d1d15a0-6f0b-4d0e-9d5e-51d15a0c0de5")
 
 class LearnerKind(StrEnum):
     SYNTHETIC = "syn_"
+    TESTER = "tst_"
 
 
 def learner_kind(learner_key: str) -> LearnerKind:

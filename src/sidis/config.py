@@ -1,12 +1,30 @@
 import os
 from collections.abc import Mapping
 from functools import lru_cache
+from typing import Annotated
 
 from dotenv import dotenv_values
-from pydantic import Field, SecretStr, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import BeforeValidator, Field, SecretStr, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from sidis.crashpoints import LIVE_RUN_ENV_VAR, TEST_ONLY_SETTINGS
+
+
+def parse_telegram_ids(value: object) -> object:
+    """Parse a comma-separated list of Telegram IDs. Error text never echoes the input."""
+    if not isinstance(value, str):
+        return value
+    parts = [part.strip() for part in value.split(",")]
+    try:
+        ids = frozenset(int(part) for part in parts if part)
+    except ValueError:
+        raise ValueError("must be comma-separated integers") from None
+    if any(i <= 0 for i in ids):
+        raise ValueError("Telegram IDs must be positive integers")
+    return ids
+
+
+TelegramIds = Annotated[frozenset[int], NoDecode, BeforeValidator(parse_telegram_ids)]
 
 
 class Settings(BaseSettings):
@@ -24,6 +42,7 @@ class Settings(BaseSettings):
     recursion_limit: int = 25
     reply_max_chars: int = 4000
     polling_timeout: int = 10
+    admin_telegram_ids: TelegramIds = Field(default=frozenset(), repr=False, exclude=True)
     checkpoint_prune_interval_seconds: int = Field(default=900, gt=0)
     checkpoint_prune_min_age_seconds: int = Field(default=3600, ge=0)
     turn_retry_backoff_seconds: list[float] = [1.0, 2.0, 4.0]
