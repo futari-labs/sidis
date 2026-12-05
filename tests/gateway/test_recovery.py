@@ -195,6 +195,42 @@ async def test_recovery_over_real_crash_snapshots(
     assert recover(head, final) == Complete()
 
 
+async def test_a_crash_run_recovers_an_input_checkpoint_crash(
+    harness: Harness,  # noqa: F811
+    redis_client: aioredis.Redis,
+    database_url: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    learner_key = harness.learner.learner_key
+    sends = tmp_path / "sends"
+    sends.touch()
+    child = multiprocessing.get_context("spawn").Process(
+        target=crash_turn,
+        args=(database_url, learner_key, 1, "after_input_checkpoint", str(sends)),
+    )
+    child.start()
+    await asyncio.to_thread(child.join, 60)
+    assert child.exitcode == CRASH_EXIT
+
+    monkeypatch.setenv(ENV_VAR, "after_send:2")
+    inbox = Inbox(redis_client, REDIS_PREFIX, 10)
+    await inbox.receive(learner_key, InboxEntry(1, "hi", RECEIVED_AT))
+
+    async def deliver(key: str, text: str) -> bool:
+        harness.delivered.append((key, text))
+        return True
+
+    async with open_checkpointer(database_url) as saver:
+        graph = build_graph(GraphDeps(harness.sessions, deliver), saver)
+        runner = TurnRunner(graph, inbox, harness.sessions, no_typing, MAX_ATTEMPTS)
+        await asyncio.wait_for(runner.recover_all(), 30)
+
+    assert len(harness.delivered) + len(sends.read_text().splitlines()) == 1
+    assert await row_counts(harness.sessions) == (1, 1, 1)
+    assert await inbox.learners() == []
+
+
 def test_a_missing_thread_starts_the_turn() -> None:
     assert recover(InboxEntry(5, "hi", RECEIVED_AT), None) == Start()
 

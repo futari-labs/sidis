@@ -1,6 +1,5 @@
 import asyncio
 import os
-from collections import defaultdict
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from typing import Any
@@ -20,11 +19,12 @@ class CrashPointSaver(AsyncPostgresSaver):
     """Test-only: fires `after_input_checkpoint` once the run's `__start__` writes are saved.
 
     LangGraph saves those writes and the run's first loop checkpoint concurrently.
+    A resumed run finds its writes already saved and calls no `aput_writes`.
     """
 
     def __init__(self, conn: AsyncConnectionPool) -> None:
         super().__init__(conn)
-        self._writes_saved: defaultdict[str, asyncio.Event] = defaultdict(asyncio.Event)
+        self._writes_saved: dict[str, asyncio.Event] = {}
 
     async def aput_writes(
         self,
@@ -33,8 +33,12 @@ class CrashPointSaver(AsyncPostgresSaver):
         task_id: str,
         task_path: str = "",
     ) -> None:
-        await super().aput_writes(config, writes, task_id, task_path)
-        self._writes_saved[config["configurable"]["checkpoint_id"]].set()
+        checkpoint_id = config["configurable"]["checkpoint_id"]
+        saved = self._writes_saved.setdefault(checkpoint_id, asyncio.Event())
+        try:
+            await super().aput_writes(config, writes, task_id, task_path)
+        finally:
+            saved.set()
 
     async def aput(
         self,
@@ -45,7 +49,8 @@ class CrashPointSaver(AsyncPostgresSaver):
     ) -> RunnableConfig:
         parent_id = config["configurable"].get("checkpoint_id")
         if metadata.get("source") == "loop" and START in new_versions:
-            await self._writes_saved[parent_id].wait()
+            if saved := self._writes_saved.get(parent_id):
+                await saved.wait()
             crashpoint("after_input_checkpoint", checkpoint["channel_values"].get("update_id"))
         self._writes_saved.pop(parent_id, None)
         return await super().aput(config, checkpoint, metadata, new_versions)
