@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 
 import psycopg
@@ -9,9 +9,11 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from sidis.admin.enrol import Enrolment, enrol_synthetic
 from sidis.db.seed import seed_synthetic_chunk
+from sidis.db.session import Role, role_url
 from sidis.gateway.inbox import Inbox, InboxEntry
 from sidis.graph.build import build_graph
 from sidis.graph.checkpoint import open_checkpointer
+from sidis.graph.commit import open_commit
 from sidis.graph.deps import GraphDeps
 from sidis.review.prune import CheckpointPruner
 from tests.conftest import REDIS_PREFIX, TEST_DB
@@ -84,7 +86,10 @@ def learner_table_counts() -> dict[str, int]:
 
 @pytest.fixture
 async def rig(
-    database_url: str, sessions: async_sessionmaker, redis_client: aioredis.Redis
+    database_url: str,
+    sessions: async_sessionmaker,
+    role_sessions: Callable[[Role], async_sessionmaker],
+    redis_client: aioredis.Redis,
 ) -> AsyncIterator[Rig]:
     await seed_synthetic_chunk(sessions)
     inbox = Inbox(redis_client, REDIS_PREFIX, 10)
@@ -95,8 +100,12 @@ async def rig(
         if learner_key in rig.held:
             await rig.release.wait()
 
-    async with open_checkpointer(database_url) as saver:
-        graph = build_graph(GraphDeps(sessions=sessions, deliver=deliver), saver)
+    async with (
+        open_checkpointer(role_url(database_url, Role.CHECKPOINT)) as saver,
+        open_commit(role_url(database_url, Role.COMMIT)) as commit,
+    ):
+        deps = GraphDeps(tutor_sessions=role_sessions(Role.TUTOR), commit=commit, deliver=deliver)
+        graph = build_graph(deps, saver)
         pruner = CheckpointPruner(saver.conn, inbox, min_age_seconds=0)  # type: ignore[arg-type]
         rig = Rig(graph, sessions, inbox, pruner)
         holder["rig"] = rig

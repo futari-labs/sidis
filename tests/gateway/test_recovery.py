@@ -3,7 +3,7 @@ import logging
 import multiprocessing
 import os
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -19,14 +19,16 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from sidis.crashpoints import ENV_VAR, FAIL_TURN_ENV_VAR
 from sidis.db.engine import make_engine
 from sidis.db.models import ConversationTurn, SentinelReview, TurnRole
+from sidis.db.session import Role, role_url
 from sidis.gateway.inbox import Inbox, InboxEntry
 from sidis.gateway.recovery import Complete, Decision, Resume, Start, ThreadView, recover
 from sidis.gateway.turns import TurnRunner
 from sidis.graph.build import NODE_NAMES, build_graph
 from sidis.graph.checkpoint import open_checkpointer
+from sidis.graph.commit import open_commit
 from sidis.graph.deps import GraphDeps
 from tests.conftest import REDIS_PREFIX
-from tests.graph.conftest import Harness, harness  # noqa: F401
+from tests.graph.conftest import Harness, harness, split_role_graph  # noqa: F401
 
 CRASH_EXIT = 137
 RECEIVED_AT = "2026-01-01T00:00:00+00:00"
@@ -72,11 +74,17 @@ def crash_turn(database_url: str, learner_key: str, update_id: int, point: str, 
         return True
 
     async def run() -> None:
-        engine = make_engine(database_url)
-        async with open_checkpointer(database_url) as saver:
+        tutor = make_engine(role_url(database_url, Role.TUTOR))
+        async with (
+            open_checkpointer(role_url(database_url, Role.CHECKPOINT)) as saver,
+            open_commit(role_url(database_url, Role.COMMIT)) as commit,
+        ):
             if point == AFTER_SEND_WRITES:
                 exit_after_send_writes(saver)
-            graph = build_graph(GraphDeps(async_sessionmaker(engine), deliver), saver)
+            deps = GraphDeps(
+                tutor_sessions=async_sessionmaker(tutor), commit=commit, deliver=deliver
+            )
+            graph = build_graph(deps, saver)
             state = {"learner_key": learner_key, "update_id": update_id, "text": "hi"}
             config = {"configurable": {"thread_id": learner_key}}
             async for _ in graph.astream(state, config, durability="sync"):
@@ -142,6 +150,7 @@ async def test_recovery_over_real_crash_snapshots(
     harness: Harness,  # noqa: F811
     redis_client: aioredis.Redis,
     database_url: str,
+    role_sessions: Callable[[Role], async_sessionmaker],
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
     row: Row,
@@ -182,7 +191,8 @@ async def test_recovery_over_real_crash_snapshots(
         typed.append(key)
 
     caplog.set_level(logging.INFO, logger="sidis.gateway.turns")
-    await TurnRunner(harness.graph, inbox, harness.sessions, typing, MAX_ATTEMPTS).recover_all()
+    gateway_sessions = role_sessions(Role.GATEWAY)
+    await TurnRunner(harness.graph, inbox, gateway_sessions, typing, MAX_ATTEMPTS).recover_all()
     assert set(re.findall(r"node=(\w+) ", caplog.text)) <= set(NODE_NAMES)
 
     replies = len(harness.delivered) - replies_before + len(sends.read_text().splitlines())
@@ -199,6 +209,7 @@ async def test_a_crash_run_recovers_an_input_checkpoint_crash(
     harness: Harness,  # noqa: F811
     redis_client: aioredis.Redis,
     database_url: str,
+    role_sessions: Callable[[Role], async_sessionmaker],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -221,9 +232,9 @@ async def test_a_crash_run_recovers_an_input_checkpoint_crash(
         harness.delivered.append((key, text))
         return True
 
-    async with open_checkpointer(database_url) as saver:
-        graph = build_graph(GraphDeps(harness.sessions, deliver), saver)
-        runner = TurnRunner(graph, inbox, harness.sessions, no_typing, MAX_ATTEMPTS)
+    async with split_role_graph(database_url, role_sessions, deliver) as graph:
+        gateway_sessions = role_sessions(Role.GATEWAY)
+        runner = TurnRunner(graph, inbox, gateway_sessions, no_typing, MAX_ATTEMPTS)
         await asyncio.wait_for(runner.recover_all(), 30)
 
     assert len(harness.delivered) + len(sends.read_text().splitlines()) == 1
@@ -238,12 +249,14 @@ def test_a_missing_thread_starts_the_turn() -> None:
 async def test_a_message_after_an_abandoned_turn_starts_its_own_turn(
     harness: Harness,  # noqa: F811
     redis_client: aioredis.Redis,
+    role_sessions: Callable[[Role], async_sessionmaker],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv(FAIL_TURN_ENV_VAR, "4:99")
     learner_key = harness.learner.learner_key
     inbox = Inbox(redis_client, REDIS_PREFIX, 10)
-    runner = TurnRunner(harness.graph, inbox, harness.sessions, no_typing, MAX_ATTEMPTS)
+    gateway_sessions = role_sessions(Role.GATEWAY)
+    runner = TurnRunner(harness.graph, inbox, gateway_sessions, no_typing, MAX_ATTEMPTS)
     await inbox.receive(learner_key, InboxEntry(4, "abandoned", RECEIVED_AT))
     for _ in range(MAX_ATTEMPTS + 1):
         await runner.recover_all()
@@ -273,5 +286,5 @@ async def test_only_a_crash_run_wraps_the_saver(
         monkeypatch.delenv(ENV_VAR, raising=False)
     else:
         monkeypatch.setenv(ENV_VAR, crash_at)
-    async with open_checkpointer(database_url) as saver:
+    async with open_checkpointer(role_url(database_url, Role.CHECKPOINT)) as saver:
         assert (type(saver) is AsyncPostgresSaver) is (crash_at is None)

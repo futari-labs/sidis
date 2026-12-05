@@ -10,13 +10,10 @@ from aiogram.types import Message
 from aiogram.utils.token import TokenValidationError
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
-from sidis.admin.views import (
-    escalations_text,
-    make_readonly_engine,
-    make_readonly_sessions,
-    status_text,
-)
+from sidis.admin.views import escalations_text, status_text
 from sidis.config import Settings
+from sidis.db.engine import make_sessions
+from sidis.db.session import Role, admin_engine, verify_role
 from sidis.gateway.identity import log_id
 
 log = logging.getLogger(__name__)
@@ -132,8 +129,12 @@ class AdminBot:
             log.error("admin bot stopped: %s", type(error).__name__)
 
 
-def make_admin_bot(settings: Settings) -> AdminBot | None:
-    """None when the admin token is unset or no admin ID is configured."""
+async def make_admin_bot(settings: Settings) -> AdminBot | None:
+    """None when the admin token is unset or no admin ID is configured.
+
+    Reads run as `sidis_admin`, which holds only the columns the two views select.
+    Raises WrongRoleError when the connection is not that role.
+    """
     token = settings.admin_telegram_bot_token
     if token is None or not token.get_secret_value():
         return None
@@ -151,10 +152,16 @@ def make_admin_bot(settings: Settings) -> AdminBot | None:
     except TokenValidationError as error:
         log.warning("admin bot not started: %s", type(error).__name__)
         return None
-    engine = make_readonly_engine(settings.database_url)
+    engine = admin_engine(settings.url_for(Role.ADMIN))
+    try:
+        await verify_role(engine, Role.ADMIN)
+    except BaseException:
+        await engine.dispose()
+        await bot.session.close()
+        raise
     return AdminBot(
         bot,
-        make_readonly_sessions(engine),
+        make_sessions(engine),
         settings.admin_telegram_ids,
         settings.log_pepper.get_secret_value(),
         engine,

@@ -6,6 +6,8 @@ import psycopg
 from alembic import command
 from alembic.config import Config
 
+from sidis.graph.checkpoint import setup_checkpointer
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -33,11 +35,13 @@ def database_url(name: str) -> str:
     return f"postgresql+psycopg:///{name}"
 
 
-def migrate(name: str) -> None:
+def migrate(name: str, checkpointer: bool = True) -> None:
     previous = os.environ.get("DATABASE_URL")
     os.environ["DATABASE_URL"] = database_url(name)
     try:
         command.upgrade(Config(str(ROOT / "alembic.ini")), "head")
+        if checkpointer:
+            setup_checkpointer(database_url(name))
     finally:
         if previous is None:
             del os.environ["DATABASE_URL"]

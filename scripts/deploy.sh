@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run by hand on the Mac mini: pull, sync, migrate, then (re)start the bot under launchd.
-# Alembic reads DATABASE_URL from .env through the app's own settings. Set SIDIS_LAUNCHD_LABEL
-# to deploy a different label.
+# Alembic and setup-checkpointer read DATABASE_URL (the owner) from .env through the app's own
+# settings. Set SIDIS_LAUNCHD_LABEL to deploy a different label.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -21,6 +21,7 @@ chmod 600 "$log_dir/$label.log"
 git pull --ff-only
 uv sync --locked
 uv run alembic upgrade head
+uv run sidis setup-checkpointer
 
 if launchctl print "$domain/$label" >/dev/null 2>&1; then
     launchctl kickstart -k "$domain/$label"

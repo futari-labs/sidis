@@ -1,6 +1,6 @@
 import os
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 
 import psycopg
 import pytest
@@ -21,17 +21,19 @@ from sidis.db.models import ConversationTurn, SentinelReview, TurnCategory, Turn
 from sidis.db.models.records import TurnData
 from sidis.db.rules import RuleId, scaffold_exposure_count, turn_relevance_is_valid
 from sidis.db.seed import seed_synthetic_chunk
+from sidis.db.session import Role
 from sidis.gateway.handlers import make_deliver
-from sidis.graph.build import build_graph
-from sidis.graph.checkpoint import open_checkpointer
 from sidis.graph.commit import make_commit
-from sidis.graph.deps import GraphDeps
 from sidis.sentinel.stub import REVISE_MARKER
-from tests.graph.conftest import Harness
+from tests.graph.conftest import Harness, split_role_graph
 
 
 @pytest.fixture
-async def refused(database_url: str, sessions: async_sessionmaker) -> AsyncIterator[Harness]:
+async def refused(
+    database_url: str,
+    sessions: async_sessionmaker,
+    role_sessions: Callable[[Role], async_sessionmaker],
+) -> AsyncIterator[Harness]:
     await seed_synthetic_chunk(sessions)
     attempts: list[tuple[str, str]] = []
 
@@ -39,8 +41,7 @@ async def refused(database_url: str, sessions: async_sessionmaker) -> AsyncItera
         attempts.append((learner_key, text))
         return False
 
-    async with open_checkpointer(database_url) as checkpointer:
-        graph = build_graph(GraphDeps(sessions=sessions, deliver=deliver), checkpointer)
+    async with split_role_graph(database_url, role_sessions, deliver) as graph:
         h = Harness(graph=graph, sessions=sessions, delivered=attempts)
         h.learner = await enrol_synthetic(sessions)
         yield h

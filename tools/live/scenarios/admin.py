@@ -1,6 +1,7 @@
 import asyncio
 
 from sidis.admin.enrol import SYNTHETIC_TELEGRAM_IDS
+from sidis.db.session import Role
 from tools.live.checks import check, telegram_id_leaks
 from tools.live.env import Check, LiveEnv, live_env
 from tools.live.registry import scenario
@@ -10,6 +11,7 @@ ADMIN_ID = SYNTHETIC_TELEGRAM_IDS.start + 31
 OTHER_ID = SYNTHETIC_TELEGRAM_IDS.start + 32
 LEARNER_MESSAGES = 10
 SETTLE_SECONDS = 1.5
+RUNTIME_ROLES = {Role.TUTOR, Role.COMMIT, Role.GATEWAY, Role.CHECKPOINT, Role.ADMIN}
 
 
 def seed_escalations(env: LiveEnv, learner_key: str) -> None:
@@ -56,6 +58,13 @@ async def admin() -> list[Check]:
         admin_fake.inject(OTHER_ID, "/status")
         await asyncio.sleep(SETTLE_SECONDS)
         answered = await messaging
+        users = {
+            user
+            for (user,) in env.query(
+                "SELECT usename FROM pg_stat_activity WHERE datname = current_database() "
+                "AND pid <> pg_backend_pid() AND backend_type = 'client backend'"
+            )
+        }
 
         sent = [c.params["text"] for c in admin_fake.sent_to(ADMIN_ID)]
         status_text, escalations_text = (sent + ["", ""])[:2]
@@ -90,6 +99,13 @@ async def admin() -> list[Check]:
                 "admin bot ignored sender=" in env.log_text(),
             ),
         ]
+        checks.append(
+            check(
+                "admin: the bot connects only as its runtime roles, the admin bot as sidis_admin",
+                users == {role.value for role in RUNTIME_ROLES},
+                str(sorted(users)),
+            )
+        )
         leaks = await telegram_id_leaks(env, [ADMIN_ID, OTHER_ID])
         checks.append(check("admin: no admin or other ID in the log, Redis or tables", not leaks))
         return [*checks, *env.unexpected_crashes()]

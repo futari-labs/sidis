@@ -163,6 +163,8 @@ else
     uv run --locked alembic upgrade head
     changed "alembic upgrade head"
 fi
+uv run --locked sidis setup-checkpointer >/dev/null
+ok "checkpointer tables"
 
 echo "== env file"
 if [[ -f "$env_file" ]]; then

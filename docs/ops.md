@@ -20,7 +20,7 @@ The script is safe to rerun. Each step prints `ok` or `changed`, and the last li
 2. If Redis is already running with `appendonly no`, runs `CONFIG SET appendonly yes` and waits for the AOF rewrite, so keys already in memory survive the restart. Then renders `ops/redis/sidis.conf` to the Homebrew Redis config (`$(brew --prefix)/etc/redis.conf`) and keeps the stock file once as `redis.conf.stock`. It creates the data directory with mode `0700`. It restarts Redis when the config changed.
 3. Starts Redis and `postgresql@17` with `brew services`.
 4. Creates the database `sidis` (override with `SIDIS_DB_NAME`).
-5. Runs `uv sync --locked` and `alembic upgrade head`. The first migration creates the `identity`, `raw` and `langgraph` schemas.
+5. Runs `uv sync --locked` and `alembic upgrade head`. The first migration creates the `identity`, `raw` and `langgraph` schemas, and migrations `0004` and `0005` create the seven database roles below.
 6. Creates `.env` from `.env.example` with a generated `LOG_PEPPER`, created under `umask 077` (mode `0600`), if `.env` does not exist. It never prints `.env` values.
 7. Creates `logs/` (`0700`) and the log file (`0600`), then installs the launchd plist at `~/Library/LaunchAgents/dev.sidis.plist`. It does not load it.
 
@@ -39,6 +39,40 @@ redis-cli CONFIG GET bind            # 127.0.0.1
 stat -f %Lp "$(brew --prefix)/var/db/redis"   # 700
 ```
 
+### Database roles
+
+`alembic upgrade head` (run by `setup.sh` and `deploy.sh`) creates eight roles and their grants. Roles belong to the Postgres cluster, so the migration needs a role that may create roles. The Homebrew superuser (your macOS user) can. Migration `0004` creates the roles, migration `0005` sets the grants and migration `0006` adds `sidis_admin`. A later change to a grant goes in a new migration.
+
+| Role | Used by | May |
+| --- | --- | --- |
+| `sidis_tutor` | `load_state` | read learner tables |
+| `sidis_commit` | the `commit` node | insert turns, reviews and the three append-only tables; read and write `session`; write `learner_chunk_state` and `escalation_item` |
+| `sidis_raw` | `commit`, inside its transaction | insert into `raw.turn_text`, nothing else. It cannot log in |
+| `sidis_enrol` | `sidis enrol-synthetic` | read and write `learner`, `consent_record`, `identity.identity_map` |
+| `sidis_gateway` | receipt and delivery lookups, the consent checks | read `identity.identity_map` and `consent_record` |
+| `sidis_checkpoint` | the LangGraph checkpointer | only the verbs LangGraph and the pruner run: select on `checkpoint_migrations`; select, insert, update, delete on `checkpoints` and `checkpoint_writes`; select, insert, delete on `checkpoint_blobs`. It owns nothing and creates nothing |
+| `sidis_admin` | the read-only admin bot | select `learner_key`, `severity`, `status`, `created_at` on `escalation_item` and `created_at` on `conversation_turn`, nothing else. Every transaction defaults to read-only |
+| `sidis_examiner` | the Examiner, later | nothing yet |
+
+`sidis_commit` is a member of `sidis_raw` without inheriting its privileges. `commit` runs `SET LOCAL ROLE sidis_raw` for its one `raw.turn_text` insert, in the same transaction as the `conversation_turn` insert. Outside that statement `sidis_commit` cannot read or write `raw`.
+
+The bot opens one connection pool per role and exits at startup if a pool does not log in as its role (both `session_user` and `current_user`) or logs in as a superuser. An owner login with `?options=-c role=sidis_tutor` fails the check. Each role's URL is `DATABASE_URL` with the user swapped for the role name, no password, and no `user` or `password` in the query string. `DATABASE_URL` itself (your macOS user, the database owner) is for migrations, `seed-chunk`, `setup-checkpointer` and Alembic.
+
+The checkpointer tables belong to the owner. `sidis setup-checkpointer` creates or upgrades them and grants `sidis_checkpoint` those per-table privileges. `setup.sh` and `deploy.sh` run it after `alembic upgrade head`. The bot never creates tables: if they are missing or behind, it refuses to start and says to run that command. Run it by hand after a LangGraph upgrade.
+
+#### What the roles do not protect
+
+Homebrew's default `pg_hba.conf` uses `trust` for local connections. Any local process or OS user can connect as any role, including the owner, with no password. The role split guards against code paths in the bot. It does not guard against other software on the Mac mini.
+
+To tighten it, set the local lines of `pg_hba.conf` to `scram-sha-256`, reload Postgres, and give each login role a password by hand. Then put the full URLs in `.env` (mode `0600`):
+
+```
+psql -d postgres -c "ALTER ROLE sidis_commit PASSWORD '...'"
+COMMIT_DATABASE_URL=postgresql+psycopg://sidis_commit:...@localhost/sidis
+```
+
+Do the same for `TUTOR_`, `GATEWAY_`, `CHECKPOINT_` and `ENROL_DATABASE_URL`. `sidis_raw` needs none. `DATABASE_URL` then needs the owner's password too, in the same `.env`. The derived role URLs never carry it. Never commit a password. Roll back a migration with `alembic downgrade 0003`: it revokes the grants in this database and leaves the roles and their membership in place.
+
 ### Known gap: pgvector
 
 `setup.sh` installs `pgvector` but does not run `CREATE EXTENSION vector`. The package is not visible to the local `postgresql@17`, and no migration uses it yet. PR 17 must fix the install and create the extension.
@@ -49,7 +83,7 @@ stat -f %Lp "$(brew --prefix)/var/db/redis"   # 700
 scripts/deploy.sh
 ```
 
-It runs `git pull --ff-only`, `uv sync --locked`, `alembic upgrade head`, then `launchctl kickstart -k gui/<uid>/dev.sidis`. On the first deploy the job is not loaded yet, so it runs `launchctl bootstrap` instead.
+It runs `git pull --ff-only`, `uv sync --locked`, `alembic upgrade head`, `sidis setup-checkpointer`, then `launchctl kickstart -k gui/<uid>/dev.sidis`. On the first deploy the job is not loaded yet, so it runs `launchctl bootstrap` instead.
 
 ## Check and recover
 

@@ -13,10 +13,11 @@ from typing import Any
 import psycopg
 import redis.asyncio as aioredis
 
-from sidis.admin.enrol import Enrolment, enrol_synthetic
+from sidis.admin.enrol import Enrolment, enrol_synthetic, open_enrol_sessions
 from sidis.crashpoints import LIVE_RUN_ENV_VAR, TEST_ONLY_SETTINGS
 from sidis.db.engine import make_engine, make_sessions
 from sidis.db.seed import seed_synthetic_chunk
+from sidis.db.session import Role, role_url
 from tools.fake_telegram.server import FakeTelegram
 from tools.live import dbenv
 
@@ -81,11 +82,8 @@ class LiveEnv:
             return conn.execute(sql, params).fetchall()  # type: ignore[arg-type]
 
     async def enrol(self, name: str) -> Enrolment:
-        engine = make_engine(self.database_url)
-        try:
-            enrolment = await enrol_synthetic(make_sessions(engine))
-        finally:
-            await engine.dispose()
+        async with open_enrol_sessions(role_url(self.database_url, Role.ENROL)) as sessions:
+            enrolment = await enrol_synthetic(sessions)
         self.learners[name] = enrolment
         return enrolment
 

@@ -1,13 +1,17 @@
 import secrets
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from sidis.db.engine import make_sessions
 from sidis.db.keys import LearnerKind, learner_kind
 from sidis.db.models import ConsentRecord, ConsentType, IdentityMap, Learner
+from sidis.db.session import Role, enrol_engine, verify_role
 
 SYNTHETIC_TELEGRAM_IDS = range(10_000_000_000_000, 10_000_001_000_000)
 
@@ -16,6 +20,17 @@ SYNTHETIC_TELEGRAM_IDS = range(10_000_000_000_000, 10_000_001_000_000)
 class Enrolment:
     learner_key: str
     telegram_user_id: int
+
+
+@asynccontextmanager
+async def open_enrol_sessions(database_url: str) -> AsyncIterator[async_sessionmaker]:
+    """Sessions on the one `sidis_enrol` engine, the only one in the program."""
+    engine = enrol_engine(database_url)
+    try:
+        await verify_role(engine, Role.ENROL)
+        yield make_sessions(engine)
+    finally:
+        await engine.dispose()
 
 
 async def enrol_synthetic(

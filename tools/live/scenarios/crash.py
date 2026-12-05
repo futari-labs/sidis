@@ -5,9 +5,11 @@ from langgraph.types import StateSnapshot
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from sidis.db.engine import make_engine
+from sidis.db.session import Role, role_url
 from sidis.graph.build import build_graph
 from sidis.graph.checkpoint import open_checkpointer
 from sidis.graph.deps import GraphDeps
+from sidis.graph.state import TurnState
 from tools.live.checks import node_runs, review_rows, row_count
 from tools.live.env import BotProcess, Check, LiveEnv, live_env
 from tools.live.registry import scenario
@@ -20,13 +22,18 @@ async def no_delivery(learner_key: str, text: str) -> bool:
     return True
 
 
+async def no_commit(state: TurnState) -> TurnState:
+    return {}
+
+
 async def thread_snapshot(env: LiveEnv, learner_key: str) -> StateSnapshot:
     engine = make_engine(env.database_url)
     try:
-        async with open_checkpointer(env.database_url) as saver:
-            graph = build_graph(
-                GraphDeps(sessions=async_sessionmaker(engine), deliver=no_delivery), saver
+        async with open_checkpointer(role_url(env.database_url, Role.CHECKPOINT)) as saver:
+            deps = GraphDeps(
+                tutor_sessions=async_sessionmaker(engine), commit=no_commit, deliver=no_delivery
             )
+            graph = build_graph(deps, saver)
             return await graph.aget_state({"configurable": {"thread_id": learner_key}})
     finally:
         await engine.dispose()

@@ -2,13 +2,11 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from sidis.db.engine import make_sessions
 from sidis.db.models import ConversationTurn, EscalationItem
 from sidis.db.models.enums import EscalationSeverity, EscalationStatus
 
-READ_ONLY_OPTIONS = "-c default_transaction_read_only=on"
 TURN_WINDOW = timedelta(hours=24)
 MAX_LISTED = 30
 
@@ -18,22 +16,6 @@ class OpenEscalation:
     learner_key: str
     severity: EscalationSeverity
     age: timedelta
-
-
-def make_readonly_engine(database_url: str) -> AsyncEngine:
-    """Every transaction on this engine is read-only, so a write raises in Postgres."""
-    return create_async_engine(
-        database_url,
-        pool_size=2,
-        max_overflow=0,
-        pool_pre_ping=True,
-        hide_parameters=True,
-        connect_args={"options": READ_ONLY_OPTIONS},
-    )
-
-
-def make_readonly_sessions(engine: AsyncEngine) -> async_sessionmaker:
-    return make_sessions(engine)
 
 
 def format_age(age: timedelta) -> str:

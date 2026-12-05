@@ -18,6 +18,8 @@ class TurnState(TypedDict, total=False):
     update_id: int
     text: str
     chunk_id: str | None
+    competence_status: str
+    competence_level: int | None
     drafts: list[Draft]
     reviews: list[Review]
     reply_text: str
