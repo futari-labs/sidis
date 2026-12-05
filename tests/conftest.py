@@ -1,3 +1,4 @@
+import os
 from collections.abc import AsyncIterator, Callable, Iterator
 
 import psycopg
@@ -8,20 +9,33 @@ from tools.live import dbenv
 
 from sidis.db.engine import make_engine, make_sessions
 from sidis.db.session import Role, role_url
-from tests.acl import acls
+from tests.acl import ROLES, AclGuard, Scope, serialize_cluster_changes
 
 TEST_DB = f"sidis_test_{dbenv.worktree_name()}"
 REDIS_PREFIX = f"test:{dbenv.worktree_name()}:"
 
+RUN_SCOPE = Scope(ROLES, TEST_DB, prefix=os.path.commonprefix(ROLES))
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    serialize_cluster_changes()
+    config.pluginmanager.register(AclGuard(RUN_SCOPE), "acl-guard")
+
 
 @pytest.fixture(scope="session")
-def database_url() -> Iterator[str]:
-    dbenv.create_database(TEST_DB)
-    try:
+def acl_guard(request: pytest.FixtureRequest) -> AclGuard:
+    return request.config.pluginmanager.get_plugin("acl-guard")  # type: ignore[return-value]
+
+
+@pytest.fixture(scope="session")
+def database_url(acl_guard: AclGuard) -> Iterator[str]:
+    def create() -> None:
+        dbenv.create_database(TEST_DB)
         dbenv.migrate(TEST_DB)
-        migrated = acls(TEST_DB)
-        yield dbenv.database_url(TEST_DB)
-        assert acls(TEST_DB) == migrated, "a test changed the ACLs the migrations set"
+
+    try:
+        with acl_guard.watching_database(create):
+            yield dbenv.database_url(TEST_DB)
     finally:
         dbenv.drop_database(TEST_DB)
 

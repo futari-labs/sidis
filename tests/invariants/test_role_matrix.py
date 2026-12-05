@@ -27,30 +27,16 @@ ROLES = (
 COLUMN_PRIVILEGES = ("SELECT", "INSERT", "UPDATE", "REFERENCES")
 TABLE_PRIVILEGES = ("DELETE", "TRUNCATE", "TRIGGER", "MAINTAIN")
 
-READ_ALL = (
-    "affective_cue",
-    "competence_evidence",
-    "consent_record",
-    "conversation_turn",
-    "escalation_item",
-    "learner",
-    "learner_chunk_state",
-    "learning_chunk",
-    "sentinel_review",
-    "session",
-    "state_transition_audit",
-)
-
 Matrix = dict[str, dict[str, set[str]]]
 
 EXPECTED: Matrix = {
-    "sidis_tutor": {f"public.{t}": {"SELECT"} for t in READ_ALL},
+    "sidis_tutor": {f"public.{t}": {"SELECT"} for t in ("learning_chunk", "learner_chunk_state")},
     "sidis_commit": {
         "public.session": {"SELECT", "INSERT", "UPDATE"},
         "public.conversation_turn": {"INSERT"},
         "public.sentinel_review": {"INSERT"},
-        "public.learner_chunk_state": {"INSERT", "UPDATE"},
-        "public.escalation_item": {"INSERT", "UPDATE"},
+        "public.learner_chunk_state": {"INSERT"},
+        "public.escalation_item": {"INSERT"},
         "public.competence_evidence": {"INSERT"},
         "public.affective_cue": {"INSERT"},
         "public.state_transition_audit": {"INSERT"},
@@ -246,6 +232,14 @@ def test_no_runtime_role_owns_a_table_a_schema_or_the_database(conn: psycopg.Con
         pytest.param("GRANT sidis_commit TO sidis_gateway", id="commit-membership"),
         pytest.param("GRANT sidis_raw TO sidis_commit WITH INHERIT TRUE", id="raw-inherit"),
         pytest.param("GRANT pg_write_all_data TO sidis_tutor", id="builtin-write-role"),
+        pytest.param("GRANT SELECT ON session TO sidis_tutor", id="tutor-reads-session"),
+        pytest.param("GRANT SELECT ON learner TO sidis_tutor", id="tutor-reads-learner"),
+        pytest.param(
+            "GRANT UPDATE ON learner_chunk_state TO sidis_commit", id="commit-updates-chunk-state"
+        ),
+        pytest.param(
+            "GRANT UPDATE ON escalation_item TO sidis_commit", id="commit-updates-escalation"
+        ),
         pytest.param("GRANT TRUNCATE ON langgraph.checkpoints TO sidis_checkpoint", id="truncate"),
         pytest.param("GRANT TRIGGER ON langgraph.checkpoints TO sidis_checkpoint", id="trigger"),
         pytest.param("GRANT CREATE ON SCHEMA langgraph TO sidis_checkpoint", id="schema-create"),
