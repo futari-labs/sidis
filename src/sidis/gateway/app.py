@@ -1,4 +1,3 @@
-import asyncio
 import logging
 
 import redis.asyncio as aioredis
@@ -90,7 +89,9 @@ async def run(settings: Settings) -> None:
                 workers.notify(learner_key)
             log.info("startup complete")
             admin = make_admin_bot(settings)
-            admin_task = asyncio.create_task(admin.run(settings.polling_timeout)) if admin else None
+            if admin:
+                dispatcher.shutdown.register(admin.begin_shutdown)
+                admin.start(settings.polling_timeout)
             try:
                 await dispatcher.start_polling(
                     bot,
@@ -99,12 +100,14 @@ async def run(settings: Settings) -> None:
                     allowed_updates=["message"],
                 )
             finally:
-                if admin and admin_task:
-                    admin_task.cancel()
-                    await asyncio.gather(admin_task, return_exceptions=True)
-                    await admin.close()
-                scheduler.shutdown(wait=False)
-                await workers.close()
+                try:
+                    if admin:
+                        await admin.shutdown()
+                finally:
+                    try:
+                        scheduler.shutdown(wait=False)
+                    finally:
+                        await workers.close()
     finally:
         observability.flush()
         await bot.session.close()

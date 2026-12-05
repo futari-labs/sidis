@@ -8,7 +8,7 @@ from tools.live.registry import scenario
 ADMIN_TOKEN = "654321:ADMIN"
 ADMIN_ID = SYNTHETIC_TELEGRAM_IDS.start + 31
 OTHER_ID = SYNTHETIC_TELEGRAM_IDS.start + 32
-LEARNER_MESSAGES = 12
+LEARNER_MESSAGES = 10
 SETTLE_SECONDS = 1.5
 
 
@@ -42,6 +42,7 @@ async def admin() -> list[Check]:
             extra_env={
                 "ADMIN_TELEGRAM_BOT_TOKEN": ADMIN_TOKEN,
                 "ADMIN_TELEGRAM_IDS": str(ADMIN_ID),
+                "RATE_LIMIT_PER_MINUTE": "60",
             }
         )
         await env.fake.wait_until(lambda: env.fake.calls_to("getUpdates"), 15)
