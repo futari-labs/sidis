@@ -27,10 +27,12 @@ def acl_guard(request: pytest.FixtureRequest) -> AclGuard:
 
 @pytest.fixture(scope="session")
 def database_url(acl_guard: AclGuard) -> Iterator[str]:
-    dbenv.create_database(TEST_DB)
-    try:
+    def create() -> None:
+        dbenv.create_database(TEST_DB)
         dbenv.migrate(TEST_DB)
-        with acl_guard.watching_database():
+
+    try:
+        with acl_guard.watching_database(create):
             yield dbenv.database_url(TEST_DB)
     finally:
         dbenv.drop_database(TEST_DB)

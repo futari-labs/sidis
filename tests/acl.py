@@ -12,7 +12,7 @@ after every test (module and session fixtures included) and once more when the s
   SECURITY DEFINER function; and the database's own owner, ACL and role settings.
 """
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -236,8 +236,18 @@ class AclGuard:
         self.expected = self.reported = self.snapshot()
 
     @contextmanager
-    def watching_database(self) -> Iterator[None]:
-        """The database is migrated: the roles and ACLs now are the expected state."""
+    def watching_database(self, migrate: Callable[[], None]) -> Iterator[None]:
+        """Guard the test database from the moment `migrate` has made it.
+
+        A fixture that ran before this one has not changed the roles yet, so `migrate` starts
+        from the state of the last check. Afterwards the roles and ACLs are the expected state.
+        """
+        before = self.snapshot()
+        assert before == self.reported, (
+            f"a fixture changed the ACLs before the database was migrated: "
+            f"{self.changes(before, self.reported)}"
+        )
+        migrate()
         self.connection(self.scope.database)
         self.expected = self.reported = self.snapshot()
         try:

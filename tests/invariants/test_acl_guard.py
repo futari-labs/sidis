@@ -116,7 +116,7 @@ def pytest_configure(config):
 
 @pytest.fixture(scope="session")
 def database_url(request):
-    with request.config.pluginmanager.get_plugin("acl-guard").watching_database():
+    with request.config.pluginmanager.get_plugin("acl-guard").watching_database(lambda: None):
         yield "unused"
 """
 
@@ -248,6 +248,31 @@ def test_uses_the_database(database_url):
 """,
     )
     assert errored(result) == {"test_early.py::test_leaks_first"}
+    assert result.ret != 0
+
+
+def test_a_change_made_while_setting_up_a_fixture_before_the_database_fails_the_session(
+    pytester: pytest.Pytester, scratch: None
+) -> None:
+    result = run_suite(
+        pytester,
+        test_setup="""
+import pytest
+
+from leaklib import leak
+
+
+@pytest.fixture(scope="session", autouse=True)
+def leaky():
+    leak("ALTER ROLE {R} CONNECTION LIMIT 9")
+
+
+def test_a(database_url):
+    pass
+""",
+    )
+    assert errored(result) == {"test_setup.py::test_a"}
+    result.stdout.fnmatch_lines(["*before the database was migrated*"])
     assert result.ret != 0
 
 
