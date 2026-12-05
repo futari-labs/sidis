@@ -3,7 +3,7 @@ from collections.abc import Mapping
 from functools import lru_cache
 
 from dotenv import dotenv_values
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from sidis.crashpoints import LIVE_RUN_ENV_VAR, TEST_ONLY_SETTINGS
@@ -24,9 +24,12 @@ class Settings(BaseSettings):
     recursion_limit: int = 25
     reply_max_chars: int = 4000
     polling_timeout: int = 10
+    checkpoint_prune_interval_seconds: int = Field(default=900, gt=0)
+    checkpoint_prune_min_age_seconds: int = Field(default=3600, ge=0)
 
     test_gateway_handle_as_tasks: bool = False
     test_gateway_handler_delay: float = 0.0
+    test_hold_delivery_for: str = ""
 
 
 @lru_cache
