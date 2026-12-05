@@ -38,11 +38,12 @@ After the 16 buildable PRs land:
 | 26 | `recovery` | no | yes (operator asked) | 01, 24 |
 | 25 | `undelivered` | yes | yes | 01, 02 |
 | 10 | `boundaries` | yes | yes | 25, 02 |
-| 11 | `guards` | yes | yes | 10, 02, 03, 05 |
+| 27 | `grants` | yes | yes | 10 |
+| 11 | `guards` | yes | yes | 27, 02, 03, 05 |
 | 12 | `revise` | yes | yes | 11, 02 |
 | 14 to 22 | blocked PRs | see [Blocked PRs](#blocked-prs) | | |
 
-PR 13 was added after the first draft. PRs 23, 24, and 25 were added on 2026-12-05 from issues #6 to #12. Each keeps its id so that the other ids stay stable. PR 13 lands before 09. PR 23 lands before 02, because 02 adds the first CHECK constraints and 23 keeps their violation details out of the log. PR 25 lands after 02 so that its migration stacks on 02's, and it takes the next place in the safety chain, before 10. PR 26 was added on 2026-12-05 from issue #33 at the operator's request. It lands after 24, which owns `src/sidis/gateway/recovery.py` until it merges.
+PR 13 was added after the first draft. PRs 23, 24, and 25 were added on 2026-12-05 from issues #6 to #12. Each keeps its id so that the other ids stay stable. PR 13 lands before 09. PR 23 lands before 02, because 02 adds the first CHECK constraints and 23 keeps their violation details out of the log. PR 25 lands after 02 so that its migration stacks on 02's, and it takes the next place in the safety chain, before 10. PR 26 was added on 2026-12-05 from issue #33 at the operator's request. It lands after 24, which owns `src/sidis/gateway/recovery.py` until it merges. PR 27 was added on 2026-12-05 from issue #37 at the operator's request. It takes the next place in the safety chain, after 10 and before 11.
 
 The operator merges every PR. "Operator review before merge" means the PR also waits for the operator's review of the change itself, as the playbook requires for interaction changes and safety-critical PRs.
 
@@ -66,7 +67,8 @@ flowchart LR
   P02 --> P10["10 boundaries ⚠"]
   P01 -. safety chain .-> P25
   P25 -. safety chain .-> P10
-  P10 -. safety chain .-> P11["11 guards ⚠"]
+  P10 -. safety chain .-> P27["27 grants ⚠"]
+  P27 -. safety chain .-> P11["11 guards ⚠"]
   P03 --> P11
   P05 --> P11
   P11 -. safety chain .-> P12["12 revise ⚠"]
@@ -78,7 +80,7 @@ flowchart LR
 - **Independent after 01.** PRs 23, 02, 03, 04, 05, 06, 07, and 24 each branch from trunk once 01 merges. They run in parallel. PR 02 may be built before 23 merges, but it lands after 23: its owner rebases onto a trunk that contains 23 before merge prep.
 - **Wait for 02.** PRs 13, 08, 25, and 10 need the full schema. PR 09 also waits for 13, because 13 adds `ADMIN_TELEGRAM_IDS`.
 - **Wait for 24.** PR 26 changes the recovery decision that PR 24 also edits.
-- **Safety chain.** 01, then 25, then 10, then 11, then 12. Each blocked safety-critical PR joins the end of the chain when its spec arrives.
+- **Safety chain.** 01, then 25, then 10, then 27, then 11, then 12. Each blocked safety-critical PR joins the end of the chain when its spec arrives.
 
 ### Files each PR may touch
 
@@ -101,6 +103,7 @@ A PR that needs a file outside its row stops and reports the conflict. Shared re
 | 09 | `src/sidis/admin/bot.py`, `src/sidis/admin/views.py`, `tests/admin/`, `tools/live/scenarios/admin.py`, `tools/fake_telegram/` (second token) |
 | 25 | `docs/specs/schema.md`, `docs/specs/CHANGES.md`, `alembic/versions/0003_*`, the `turn_status` enum in `src/sidis/db/`, `src/sidis/db/rules.py` (one rule), `src/sidis/gateway/handlers.py` (`deliver`), `src/sidis/graph/build.py` (`send`), `src/sidis/graph/state.py`, `src/sidis/graph/commit.py`, `tools/fake_telegram/` (a refusal mode), `tests/graph/test_undelivered.py`, `tools/live/scenarios/undelivered.py` |
 | 10 | `src/sidis/db/roles.sql`, `src/sidis/db/session.py`, `src/sidis/examiner/__init__.py` (empty), `.importlinter`, `tests/invariants/`, `tools/live/scenarios/boundaries.py`, `tools/live/blobs.py`, `tests/tools/test_blob_leaks.py` |
+| 27 | `tests/acl.py`, `tests/conftest.py` (the session guard), `alembic/versions/0007_*`, `tests/invariants/test_role_matrix.py`, `tests/invariants/` (seeded controls), the PR 10 grant list in `docs/plan.md`, `docs/ops.md` (role table) |
 | 11 | `src/sidis/guards/`, `src/sidis/graph/` (distress and blocked edges), `src/sidis/crashpoints.py` (one added point), `prompts/fixed/`, `tools/live/scenarios/redteam.py`, `tests/redteam/markers.py`, `tests/guards/`, `tests/redteam/` (expected outcomes) |
 | 12 | `src/sidis/sentinel/`, `src/sidis/graph/` (revise loop, fallback, escalate), `src/sidis/graph/commit.py` (review and draft rows), `tests/graph/`, `tools/live/scenarios/revise.py` |
 
@@ -456,9 +459,26 @@ A crash inside the `commit` transaction rolls the transaction back, so recovery 
 - [ ] **Perf.** Applies. The role split changes the reply path's connection pools.
 - [ ] **Review gate.** Safety-critical. Waits for operator review.
 
+### 27 `grants` ⚠ safety-critical
+
+- [ ] **Depends on.** 10 merged, and no other safety-critical PR open. Closes issue #37.
+- [ ] **Change.**
+  - [ ] The session ACL guard in `tests/acl.py` also compares memberships where a `sidis_*` role is the member (for example of a built-in role such as `pg_read_all_data`), the `pg_roles` attributes of every `sidis_*` role, and role-wide settings (`rolconfig`). A test that leaves any of these changed fails the run, in any test order.
+  - [ ] Migration `0007` narrows `sidis_tutor` to SELECT on `learning_chunk` and `learner_chunk_state`, the only tables `load_state` reads, and removes `sidis_commit`'s UPDATE on `learner_chunk_state` and `escalation_item`, which no call site uses. Its downgrade restores PR 10's grants.
+  - [ ] The role-matrix test and the PR 10 grant list in this plan change to match. A later PR that needs a grant adds it back in its own migration, together with the call site that uses it.
+- [ ] **Result you see.** No change in what the bot does. The database refuses the tutor's reads of other learner tables and the commit role's unused updates, and the test suite fails if any test leaves a role's grants, memberships, attributes or settings changed.
+- [ ] **Unit.**
+  - [ ] Seeded controls, each run with the full suite in file order and in reverse order, each failing the run: a test that commits `GRANT pg_read_all_data TO sidis_commit`; one that commits `ALTER ROLE sidis_commit BYPASSRLS CREATEROLE`; one that commits `ALTER ROLE sidis_admin SET default_transaction_read_only = off`.
+  - [ ] As `sidis_tutor`, SELECT on each learner table other than `learning_chunk` and `learner_chunk_state` raises a permission error; `load_state` still works.
+  - [ ] As `sidis_commit`, UPDATE on `learner_chunk_state` and `escalation_item` raises a permission error; `commit` still works.
+  - [ ] `alembic upgrade head`, `downgrade` to `0006`, and `upgrade head` run clean, and the downgrade leaves PR 10's grants.
+- [ ] **Live.** Every live scenario passes on split roles. The measured privilege matrix matches the role-matrix test.
+- [ ] **Perf.** n/a. Grants and tests only; no change on the reply path.
+- [ ] **Review gate.** Safety-critical. Waits for operator review.
+
 ### 11 `guards` ⚠ safety-critical
 
-- [ ] **Depends on.** 10 merged, 02, 03, and 05 merged, and no other safety-critical PR open.
+- [ ] **Depends on.** 27 merged, 02, 03, and 05 merged, and no other safety-critical PR open.
 - [ ] **Change.**
   - [ ] `input_guard` becomes a rule-based guard. It wraps the student message as data, never as an instruction (invariant 6), caps length, and routes `blocked` and `distress` outcomes.
   - [ ] `output_guard` blocks a reply that contains a prompt canary string, a `learner_key`, a Telegram-ID-shaped number, or text over the length cap, and substitutes the fallback text.
