@@ -66,8 +66,13 @@ ROWS = [
     Row("after_commit_tx", 2, Resume()),
     Row("before_inbox_ack", 2, Complete()),
 ]
-GRAPH_CRASH_POINTS = {"after_input_checkpoint", "mid_graph", "during_send", "after_send"}
-GRAPH_CRASH_POINTS |= {"after_commit_tx"}
+GRAPH_CRASH_POINTS = (
+    "after_input_checkpoint",
+    "mid_graph",
+    "during_send",
+    "after_send",
+    "after_commit_tx",
+)
 
 
 async def no_typing(_: str) -> None:
