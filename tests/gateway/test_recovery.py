@@ -169,7 +169,7 @@ async def test_recovery_over_real_crash_snapshots(
     head = InboxEntry(row.update_id, "hi", RECEIVED_AT)
     assert recover(head, ThreadView.from_snapshot(snapshot)) == row.decision
 
-    inbox = Inbox(redis_client, REDIS_PREFIX)
+    inbox = Inbox(redis_client, REDIS_PREFIX, 10)
     await inbox.receive(learner_key, head)
     for _ in range(MAX_ATTEMPTS if row.last_attempt else 0):
         await inbox.begin_attempt(row.update_id)
@@ -178,7 +178,7 @@ async def test_recovery_over_real_crash_snapshots(
     async def typing(key: str) -> None:
         typed.append(key)
 
-    await TurnRunner(harness.graph, inbox, typing, MAX_ATTEMPTS).recover_all()
+    await TurnRunner(harness.graph, inbox, harness.sessions, typing, MAX_ATTEMPTS).recover_all()
 
     replies = len(harness.delivered) - replies_before + len(sends.read_text().splitlines())
     assert replies == row.replies
@@ -201,8 +201,8 @@ async def test_a_message_after_an_abandoned_turn_starts_its_own_turn(
 ) -> None:
     monkeypatch.setenv(FAIL_TURN_ENV_VAR, "4:99")
     learner_key = harness.learner.learner_key
-    inbox = Inbox(redis_client, REDIS_PREFIX)
-    runner = TurnRunner(harness.graph, inbox, no_typing, MAX_ATTEMPTS)
+    inbox = Inbox(redis_client, REDIS_PREFIX, 10)
+    runner = TurnRunner(harness.graph, inbox, harness.sessions, no_typing, MAX_ATTEMPTS)
     await inbox.receive(learner_key, InboxEntry(4, "abandoned", RECEIVED_AT))
     for _ in range(MAX_ATTEMPTS + 1):
         await runner.recover_all()

@@ -4,7 +4,7 @@ from functools import lru_cache
 from typing import Annotated
 
 from dotenv import dotenv_values
-from pydantic import BeforeValidator, Field, SecretStr, field_validator
+from pydantic import BeforeValidator, Field, PositiveInt, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from sidis.crashpoints import LIVE_RUN_ENV_VAR, TEST_ONLY_SETTINGS
@@ -38,10 +38,12 @@ class Settings(BaseSettings):
     redis_url: str = "redis://127.0.0.1:6379/0"
     redis_prefix: str = "sidis:"
     log_pepper: SecretStr
+    admin_telegram_bot_token: SecretStr | None = None
     max_concurrent_learners: int = 8
     recursion_limit: int = 25
     reply_max_chars: int = 4000
     polling_timeout: int = 10
+    rate_limit_per_minute: PositiveInt = 10
     admin_telegram_ids: TelegramIds = Field(default=frozenset(), repr=False, exclude=True)
     checkpoint_prune_interval_seconds: int = Field(default=900, gt=0)
     checkpoint_prune_min_age_seconds: int = Field(default=3600, ge=0)

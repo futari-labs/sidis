@@ -32,7 +32,7 @@ async def one_run(messages: int, learners: int) -> dict:
     async with live_env("perf") as env:
         for index in range(learners):
             await env.enrol(f"L{index}")
-        env.start_bot()
+        env.start_bot(extra_env={"RATE_LIMIT_PER_MINUTE": "1000000"})
         if not await env.fake.wait_until(lambda: env.fake.calls_to("getUpdates"), 15):
             raise RuntimeError("bot never polled")
         per_learner = messages // learners

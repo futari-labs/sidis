@@ -60,7 +60,7 @@ async def test_retry_policy_table(
     calls: int,
     abandoned: bool,
 ) -> None:
-    inbox = Inbox(redis_client, REDIS_PREFIX)
+    inbox = Inbox(redis_client, REDIS_PREFIX, 10)
     turns = Turns(inbox, failures)
     workers = Workers(inbox, turns, 1, FAST)
     await inbox.receive("syn_a", entry(1, SECRET_TEXT))
@@ -85,7 +85,7 @@ async def test_retry_policy_table(
 async def test_backoff_delays_come_from_the_config_values(
     redis_client: aioredis.Redis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    inbox = Inbox(redis_client, REDIS_PREFIX)
+    inbox = Inbox(redis_client, REDIS_PREFIX, 10)
     sleeps: list[float] = []
 
     async def record(delay: float) -> None:
@@ -104,12 +104,12 @@ async def test_backoff_delays_come_from_the_config_values(
 
 
 async def test_attempt_count_survives_a_restart(redis_client: aioredis.Redis) -> None:
-    inbox = Inbox(redis_client, REDIS_PREFIX)
+    inbox = Inbox(redis_client, REDIS_PREFIX, 10)
     await inbox.receive("syn_a", entry(1))
     await inbox.begin_attempt(1)
     await inbox.begin_attempt(1)
     assert 0 < await redis_client.ttl(f"{REDIS_PREFIX}attempts:1") <= 24 * 3600
-    restarted = Inbox(redis_client, REDIS_PREFIX)
+    restarted = Inbox(redis_client, REDIS_PREFIX, 10)
     turns = Turns(restarted, 99)
     workers = Workers(restarted, turns, 1, FAST)
     try:
@@ -121,7 +121,7 @@ async def test_attempt_count_survives_a_restart(redis_client: aioredis.Redis) ->
 
 
 async def test_later_messages_wait_behind_a_retrying_turn(redis_client: aioredis.Redis) -> None:
-    inbox = Inbox(redis_client, REDIS_PREFIX)
+    inbox = Inbox(redis_client, REDIS_PREFIX, 10)
     turns = Turns(inbox, 0)
     original = turns.__call__
 
@@ -155,7 +155,7 @@ class HeadFailsOnce(Inbox):
 async def test_redis_error_in_head_does_not_end_the_worker(
     redis_client: aioredis.Redis,
 ) -> None:
-    inbox = HeadFailsOnce(redis_client, REDIS_PREFIX)
+    inbox = HeadFailsOnce(redis_client, REDIS_PREFIX, 10)
     turns = Turns(inbox, 0)
     workers = Workers(inbox, turns, 1, FAST, error_backoff=0.01)
     await inbox.receive("syn_a", entry(1))
@@ -171,7 +171,7 @@ async def test_redis_error_in_head_does_not_end_the_worker(
 
 
 async def test_notify_restarts_a_dead_worker(redis_client: aioredis.Redis) -> None:
-    inbox = Inbox(redis_client, REDIS_PREFIX)
+    inbox = Inbox(redis_client, REDIS_PREFIX, 10)
     turns = Turns(inbox, 0)
     workers = Workers(inbox, turns, 1, FAST)
     workers.notify("syn_a")
@@ -241,14 +241,14 @@ async def test_startup_recovery_types_before_an_unsent_reply_only(
     harness: Harness,  # noqa: F811
     redis_client: aioredis.Redis,
 ) -> None:
-    inbox = Inbox(redis_client, REDIS_PREFIX)
+    inbox = Inbox(redis_client, REDIS_PREFIX, 10)
     learner_key = harness.learner.learner_key
     typed: list[str] = []
 
     async def typing(key: str) -> None:
         typed.append(key)
 
-    runner = TurnRunner(harness.graph, inbox, typing, 4)
+    runner = TurnRunner(harness.graph, inbox, harness.sessions, typing, 4)
     await inbox.receive(learner_key, entry(1))
     await runner.run(learner_key, entry(1), origin="worker")
     assert typed == []
@@ -267,9 +267,9 @@ async def test_persistent_fault_fails_at_the_same_node_on_every_attempt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv(FAIL_TURN_ENV_VAR, "1:99")
-    inbox = Inbox(redis_client, REDIS_PREFIX)
+    inbox = Inbox(redis_client, REDIS_PREFIX, 10)
     learner_key = harness.learner.learner_key
-    runner = TurnRunner(harness.graph, inbox, _no_typing, 4)
+    runner = TurnRunner(harness.graph, inbox, harness.sessions, _no_typing, 4)
     await inbox.receive(learner_key, entry(1))
     config = {"configurable": {"thread_id": learner_key}}
     for attempt in range(1, 6):
@@ -300,9 +300,9 @@ async def test_recover_all_abandons_an_exhausted_turn_without_running_it(
     redis_client: aioredis.Redis,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    inbox = Inbox(redis_client, REDIS_PREFIX)
+    inbox = Inbox(redis_client, REDIS_PREFIX, 10)
     learner_key = harness.learner.learner_key
-    runner = TurnRunner(harness.graph, inbox, _no_typing, 4)
+    runner = TurnRunner(harness.graph, inbox, harness.sessions, _no_typing, 4)
     await inbox.receive(learner_key, entry(1))
     for _ in range(4):
         await inbox.begin_attempt(1)
@@ -325,9 +325,9 @@ async def test_recover_all_counts_up_to_the_cap_then_abandons(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv(FAIL_TURN_ENV_VAR, "1:99")
-    inbox = Inbox(redis_client, REDIS_PREFIX)
+    inbox = Inbox(redis_client, REDIS_PREFIX, 10)
     learner_key = harness.learner.learner_key
-    runner = TurnRunner(harness.graph, inbox, _no_typing, 4)
+    runner = TurnRunner(harness.graph, inbox, harness.sessions, _no_typing, 4)
     await inbox.receive(learner_key, entry(1))
     for _ in range(6):
         await runner.recover_all()
@@ -339,9 +339,9 @@ async def test_recover_all_still_commits_a_delivered_reply_at_the_cap(
     harness: Harness,  # noqa: F811
     redis_client: aioredis.Redis,
 ) -> None:
-    inbox = Inbox(redis_client, REDIS_PREFIX)
+    inbox = Inbox(redis_client, REDIS_PREFIX, 10)
     learner_key = harness.learner.learner_key
-    runner = TurnRunner(harness.graph, inbox, _no_typing, 4)
+    runner = TurnRunner(harness.graph, inbox, harness.sessions, _no_typing, 4)
     await inbox.receive(learner_key, entry(1))
     await _stop_before_commit(harness, learner_key, 1)
     for _ in range(4):
@@ -355,7 +355,7 @@ async def test_recover_all_still_commits_a_delivered_reply_at_the_cap(
 
 
 async def test_waiting_for_a_slot_does_not_use_an_attempt(redis_client: aioredis.Redis) -> None:
-    inbox = Inbox(redis_client, REDIS_PREFIX)
+    inbox = Inbox(redis_client, REDIS_PREFIX, 10)
     release = asyncio.Event()
     started = asyncio.Event()
 

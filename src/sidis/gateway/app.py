@@ -5,12 +5,14 @@ from aiogram import Bot, Dispatcher
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
 
+from sidis.admin.bot import make_admin_bot
 from sidis.config import Settings, guard_test_only_settings
 from sidis.db.engine import make_engine, make_sessions
 from sidis.gateway.handlers import Gateway, make_deliver
 from sidis.gateway.inbox import Inbox
 from sidis.gateway.recovery import make_typing
 from sidis.gateway.turns import TurnRunner
+from sidis.gateway.whitelist import Whitelist
 from sidis.gateway.workers import Workers
 from sidis.graph.build import build_graph
 from sidis.graph.checkpoint import open_checkpointer
@@ -35,7 +37,7 @@ async def run(settings: Settings) -> None:
         settings.telegram_bot_token.get_secret_value(),
         session=AiohttpSession(api=TelegramAPIServer.from_base(settings.telegram_api_base)),
     )
-    inbox = Inbox(redis, settings.redis_prefix)
+    inbox = Inbox(redis, settings.redis_prefix, settings.rate_limit_per_minute)
     try:
         async with open_checkpointer(settings.database_url) as checkpointer:
             deliver = make_deliver(bot, sessions, settings.admin_telegram_ids)
@@ -54,6 +56,7 @@ async def run(settings: Settings) -> None:
             runner = TurnRunner(
                 graph,
                 inbox,
+                sessions,
                 make_typing(bot, sessions),
                 1 + len(settings.turn_retry_backoff_seconds),
             )
@@ -70,8 +73,8 @@ async def run(settings: Settings) -> None:
                 inbox,
                 workers.notify,
                 settings.log_pepper.get_secret_value(),
+                Whitelist(sessions, settings.admin_telegram_ids),
                 settings.test_gateway_handler_delay,
-                settings.admin_telegram_ids,
             )
             dispatcher = Dispatcher()
             dispatcher.include_router(gateway.router())
@@ -87,6 +90,10 @@ async def run(settings: Settings) -> None:
             for learner_key in await inbox.learners():
                 workers.notify(learner_key)
             log.info("startup complete")
+            admin = make_admin_bot(settings)
+            if admin:
+                dispatcher.shutdown.register(admin.begin_shutdown)
+                admin.start(settings.polling_timeout)
             try:
                 await dispatcher.start_polling(
                     bot,
@@ -95,8 +102,14 @@ async def run(settings: Settings) -> None:
                     allowed_updates=["message"],
                 )
             finally:
-                scheduler.shutdown(wait=False)
-                await workers.close()
+                try:
+                    if admin:
+                        await admin.shutdown()
+                finally:
+                    try:
+                        scheduler.shutdown(wait=False)
+                    finally:
+                        await workers.close()
     finally:
         observability.flush()
         await bot.session.close()
