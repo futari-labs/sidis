@@ -8,22 +8,38 @@ from tools.live import dbenv
 
 from sidis.db.engine import make_engine, make_sessions
 from sidis.db.session import Role, role_url
-from tests.acl import acls
+from tests.acl import acl_changes, acls
 
 TEST_DB = f"sidis_test_{dbenv.worktree_name()}"
 REDIS_PREFIX = f"test:{dbenv.worktree_name()}:"
 
+# What the migrations set, taken once the test database exists. Roles are cluster-wide and a later
+# migration in a scratch database resets a role attribute, so each test is checked against it as
+# well as the whole session, and the failure names the test that changed it.
+migrated_acls: list[tuple[str, ...]] | None = None
+
 
 @pytest.fixture(scope="session")
 def database_url() -> Iterator[str]:
+    global migrated_acls
     dbenv.create_database(TEST_DB)
     try:
         dbenv.migrate(TEST_DB)
-        migrated = acls(TEST_DB)
+        migrated_acls = acls(TEST_DB)
         yield dbenv.database_url(TEST_DB)
-        assert acls(TEST_DB) == migrated, "a test changed the ACLs the migrations set"
+        now = acls(TEST_DB)
+        assert now == migrated_acls, f"the run changed the ACLs: {acl_changes(migrated_acls, now)}"
     finally:
+        migrated_acls = None
         dbenv.drop_database(TEST_DB)
+
+
+@pytest.fixture(autouse=True)
+def test_leaves_the_acls_as_migrated() -> Iterator[None]:
+    yield
+    if migrated_acls is not None:
+        now = acls(TEST_DB)
+        assert now == migrated_acls, f"this test changed the ACLs: {acl_changes(migrated_acls, now)}"
 
 
 def truncate_all() -> None:
