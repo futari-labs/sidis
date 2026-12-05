@@ -33,6 +33,7 @@ class TurnStatus(StrEnum):
     DRAFT = "DRAFT"
     DELIVERED = "DELIVERED"
     REJECTED = "REJECTED"
+    UNDELIVERED = "UNDELIVERED"
 
 
 class TurnCategory(StrEnum):

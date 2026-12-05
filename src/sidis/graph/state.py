@@ -21,3 +21,4 @@ class TurnState(TypedDict, total=False):
     drafts: list[Draft]
     reviews: list[Review]
     reply_text: str
+    delivered: bool

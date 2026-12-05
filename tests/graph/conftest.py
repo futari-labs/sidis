@@ -36,8 +36,9 @@ async def harness(database_url: str, sessions: async_sessionmaker) -> AsyncItera
     await seed_synthetic_chunk(sessions)
     delivered: list[tuple[str, str]] = []
 
-    async def deliver(learner_key: str, text: str) -> None:
+    async def deliver(learner_key: str, text: str) -> bool:
         delivered.append((learner_key, text))
+        return True
 
     async with open_checkpointer(database_url) as checkpointer:
         graph = build_graph(GraphDeps(sessions=sessions, deliver=deliver), checkpointer)

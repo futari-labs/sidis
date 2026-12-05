@@ -1,10 +1,12 @@
+from collections.abc import Sequence
 from typing import Any
 
+from langchain_core.callbacks import BaseCallbackHandler
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.pregel import Pregel
 
-from sidis.crashpoints import crashpoint
+from sidis.crashpoints import crashpoint, hold_before_send
 from sidis.graph.commit import make_commit
 from sidis.graph.deps import GraphDeps
 from sidis.graph.load_state import make_load_state
@@ -40,11 +42,16 @@ def wire_edges(builder: StateGraph) -> None:
     builder.add_edge("commit", END)
 
 
-def build_graph(deps: GraphDeps, checkpointer: BaseCheckpointSaver | None = None) -> Pregel:
+def build_graph(
+    deps: GraphDeps,
+    checkpointer: BaseCheckpointSaver | None = None,
+    callbacks: Sequence[BaseCallbackHandler] = (),
+) -> Pregel:
     async def send(state: TurnState) -> TurnState:
-        await deps.deliver(state["learner_key"], state["reply_text"])
+        await hold_before_send()
+        delivered = await deps.deliver(state["learner_key"], state["reply_text"])
         crashpoint("during_send", state["update_id"])
-        return {}
+        return {"delivered": delivered}
 
     async def sentinel(state: TurnState) -> TurnState:
         crashpoint("mid_graph", state["update_id"])
@@ -72,4 +79,4 @@ def build_graph(deps: GraphDeps, checkpointer: BaseCheckpointSaver | None = None
         builder.add_node(name, nodes[name])
     wire_edges(builder)
     graph = builder.compile(checkpointer=checkpointer)
-    return graph.with_config(recursion_limit=deps.recursion_limit)
+    return graph.with_config(recursion_limit=deps.recursion_limit, callbacks=list(callbacks))
