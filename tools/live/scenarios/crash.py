@@ -277,6 +277,12 @@ async def after_crash_run(point: str) -> list[Check]:
 @scenario
 async def slice_crash_after_send() -> list[Check]:
     checks: list[Check] = []
-    for point in ("after_send", "after_commit_tx", "before_inbox_ack", "during_send"):
+    for point in (
+        "after_send",
+        "after_commit_tx",
+        "before_inbox_ack",
+        "during_send",
+        "after_input_checkpoint",
+    ):
         checks += await after_crash_run(point)
     return checks
