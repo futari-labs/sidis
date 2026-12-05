@@ -10,6 +10,7 @@ from sidis.db.engine import make_sessions
 from sidis.db.session import Role, gateway_engine, tutor_engine, verify_role
 from sidis.gateway.handlers import Gateway, make_deliver
 from sidis.gateway.inbox import Inbox
+from sidis.gateway.recovery import make_typing
 from sidis.gateway.turns import TurnRunner
 from sidis.gateway.workers import Workers
 from sidis.graph.build import build_graph
@@ -60,8 +61,19 @@ async def run(settings: Settings) -> None:
                 checkpointer,
                 observability.callbacks(),
             )
-            runner = TurnRunner(graph, inbox)
-            workers = Workers(inbox, runner.run, settings.max_concurrent_learners)
+            runner = TurnRunner(
+                graph,
+                inbox,
+                make_typing(bot, sessions),
+                1 + len(settings.turn_retry_backoff_seconds),
+            )
+            workers = Workers(
+                inbox,
+                runner.run,
+                settings.max_concurrent_learners,
+                settings.turn_retry_backoff_seconds,
+                settings.worker_error_backoff_seconds,
+            )
             gateway = Gateway(
                 bot,
                 sessions,

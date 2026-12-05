@@ -16,6 +16,7 @@ def test_registry_holds_every_known_test_only_setting() -> None:
     for name in (
         "SIDIS_CRASH_AT",
         "SIDIS_FAIL_RECEIPT_AT",
+        "SIDIS_FAIL_TURN_AT",
         "TEST_GATEWAY_HANDLE_AS_TASKS",
         "TEST_GATEWAY_HANDLER_DELAY",
         "TEST_HOLD_DELIVERY_FOR",
