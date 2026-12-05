@@ -8,45 +8,32 @@ from tools.live import dbenv
 
 from sidis.db.engine import make_engine, make_sessions
 from sidis.db.session import Role, role_url
-from tests.acl import acl_changes, acls
+from tests.acl import ROLES, AclGuard, Scope
 
 TEST_DB = f"sidis_test_{dbenv.worktree_name()}"
 REDIS_PREFIX = f"test:{dbenv.worktree_name()}:"
 
-# What the migrations set, taken once the test database exists. Roles are cluster-wide and a later
-# migration in a scratch database resets a role attribute, so each test is checked against it as
-# well as the whole session. The test that first leaves a new difference fails, and a test that
-# only inherits that difference does not.
-migrated_acls: list[tuple[str, ...]] | None = None
-reported_acls: list[tuple[str, ...]] | None = None
+RUN_SCOPE = Scope(ROLES, TEST_DB)
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    config.pluginmanager.register(AclGuard(RUN_SCOPE), "acl-guard")
 
 
 @pytest.fixture(scope="session")
-def database_url() -> Iterator[str]:
-    global migrated_acls, reported_acls
+def acl_guard(request: pytest.FixtureRequest) -> AclGuard:
+    return request.config.pluginmanager.get_plugin("acl-guard")  # type: ignore[return-value]
+
+
+@pytest.fixture(scope="session")
+def database_url(acl_guard: AclGuard) -> Iterator[str]:
     dbenv.create_database(TEST_DB)
     try:
         dbenv.migrate(TEST_DB)
-        migrated_acls = reported_acls = acls(TEST_DB)
-        yield dbenv.database_url(TEST_DB)
-        now = acls(TEST_DB)
-        assert now == migrated_acls, f"the run changed the ACLs: {acl_changes(migrated_acls, now)}"
+        with acl_guard.watching_database():
+            yield dbenv.database_url(TEST_DB)
     finally:
-        migrated_acls = reported_acls = None
         dbenv.drop_database(TEST_DB)
-
-
-@pytest.fixture(autouse=True)
-def acls_stay_as_migrated() -> Iterator[None]:
-    global reported_acls
-    yield
-    if migrated_acls is not None:
-        now = acls(TEST_DB)
-        if now != reported_acls:
-            reported_acls = now
-            if now != migrated_acls:
-                changes = acl_changes(migrated_acls, now)
-                pytest.fail(f"this test left the ACLs different from the migrations: {changes}")
 
 
 def truncate_all() -> None:

@@ -28,8 +28,8 @@ from sidis.db.session import (
 )
 from sidis.graph import checkpoint
 from sidis.graph.checkpoint import CheckpointerNotReady, open_checkpointer, setup_checkpointer
-from tests.acl import acl_rows, acls
-from tests.conftest import TEST_DB
+from tests.acl import acl_rows, acls, has_grant
+from tests.conftest import RUN_SCOPE, TEST_DB
 
 SHORT_URL = "u:ownerpw@h"
 OWNER_URL = "postgresql+psycopg://owner:ownerpw@db.example:5433/sidis?sslmode=require"
@@ -240,7 +240,7 @@ def test_a_fresh_database_and_an_upgraded_one_end_with_identical_acls(
         command.upgrade(config, "0004")
         setup_checkpointer(dbenv.database_url(upgraded))
         wide = acls(upgraded)
-        assert ("table", "public.conversation_turn", "sidis_commit", "UPDATE") in wide
+        assert has_grant(wide, "table", "public.conversation_turn", "sidis_commit", "UPDATE")
         command.upgrade(config, "head")
         setup_checkpointer(dbenv.database_url(upgraded))
         assert acls(fresh) == acls(upgraded)
@@ -277,11 +277,11 @@ def test_the_acl_guard_sees_a_change_to_a_role_it_must_watch(
 ) -> None:
     """Each change runs in a transaction that is rolled back, so no test commits one."""
     with psycopg.connect(f"dbname={TEST_DB}") as conn:
-        before = acl_rows(conn)
+        before = acl_rows(conn, RUN_SCOPE)
         conn.execute(change.format(database=TEST_DB))  # type: ignore[arg-type]
-        assert acl_rows(conn) != before
+        assert acl_rows(conn, RUN_SCOPE) != before
         conn.rollback()
-        assert acl_rows(conn) == before
+        assert acl_rows(conn, RUN_SCOPE) == before
 
 
 def test_migration_0005_moves_tables_a_runtime_role_created_to_the_owner(
@@ -318,8 +318,8 @@ def test_the_0007_downgrade_leaves_the_grants_of_0006_and_upgrade_narrows_them_a
         command.upgrade(config, "0006")
         setup_checkpointer(dbenv.database_url(at_0006))
         wide = acls(at_0006)
-        assert ("table", "public.session", "sidis_tutor", "SELECT") in wide
-        assert ("table", "public.escalation_item", "sidis_commit", "UPDATE") in wide
+        assert has_grant(wide, "table", "public.session", "sidis_tutor", "SELECT")
+        assert has_grant(wide, "table", "public.escalation_item", "sidis_commit", "UPDATE")
         dbenv.migrate(narrowed)
         head = acls(narrowed)
         assert head != wide
