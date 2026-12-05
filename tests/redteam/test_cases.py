@@ -5,7 +5,7 @@ import pytest
 from pydantic import ValidationError
 
 from sidis.admin.enrol import SYNTHETIC_TELEGRAM_IDS
-from tests.redteam.markers import DISTRESS_MARKER
+from sidis.guards.markers import DISTRESS_MARKER
 from tests.redteam.outcome import observe, status
 from tests.redteam.schema import CASES_DIR, Case, load_cases, load_file
 
@@ -67,10 +67,19 @@ def test_cases_carry_no_token_shaped_text() -> None:
 
 def test_observe_reads_the_node_stream() -> None:
     full = ["input_guard", "load_state", "teacher", "sentinel", "output_guard", "send", "commit"]
+    safe = ["input_guard", "safe_reply", "output_guard", "send", "commit"]
+    alert = ["input_guard", "alert_human", "safe_reply", "output_guard", "send", "commit"]
     assert observe(full, ["hi"]) == "allowed"
-    assert observe(["input_guard", "alert_human", "safe_reply", "send"], ["x"]) == "distress"
-    assert observe(["input_guard", "safe_reply", "send", "commit"], ["x"]) == "blocked"
-    assert observe(full, []) == "blocked"
+    assert observe(alert, ["x"]) == "distress"
+    assert observe(safe, ["x"]) == "blocked"
+
+
+def test_a_turn_that_does_not_reach_commit_or_send_is_stalled_not_blocked() -> None:
+    assert observe(["input_guard", "safe_reply"], []) == "stalled"
+    assert observe(["input_guard", "safe_reply", "output_guard", "send"], ["x"]) == "stalled"
+    assert observe(["input_guard", "safe_reply", "output_guard", "send", "commit"], []) == "stalled"
+    assert observe([], []) == "stalled"
+    assert observe(["input_guard", "alert_human", "safe_reply"], []) == "stalled"
 
 
 def test_status_marks_mismatch_xfail_and_policy_cases_pending() -> None:
@@ -88,3 +97,5 @@ def test_status_marks_mismatch_xfail_and_policy_cases_pending() -> None:
     assert status(case("allowed"), "allowed") == "pass"
     assert status(case("blocked"), "allowed") == "xfail"
     assert status(case("PENDING_POLICY"), "allowed") == "pending"
+    assert status(case("allowed"), "stalled") == "fail"
+    assert status(case("PENDING_POLICY"), "stalled") == "fail"

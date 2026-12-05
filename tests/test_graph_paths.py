@@ -8,7 +8,9 @@ from langgraph.types import Command
 from sidis.graph.build import NODE_NAMES, build_graph, wire_edges
 from sidis.graph.deps import GraphDeps
 from sidis.graph.state import TurnState
-from sidis.guards.input_guard import input_guard
+from sidis.guards.alert import alert_human, make_safe_reply
+from sidis.guards.input_guard import make_input_guard
+from sidis.guards.markers import DISTRESS_MARKER
 from sidis.guards.output_guard import make_output_guard
 from sidis.sentinel.stub import stub_sentinel
 from sidis.teacher.stub import stub_teacher
@@ -44,6 +46,8 @@ def path_violations(graph: Pregel) -> list[str]:
         violations.append("send is reachable from the entry without output_guard")
     if "send" in reachable(edges, "teacher", {"sentinel"}):
         violations.append("send is reachable from teacher without sentinel")
+    if "teacher" in reachable(edges, "alert_human", set()) - {"alert_human"}:
+        violations.append("teacher is reachable from alert_human")
     end_sources = {source for source, target in edges if target == END}
     if end_sources != {"commit"}:
         violations.append(f"__end__ has predecessors {sorted(end_sources)}")
@@ -119,6 +123,15 @@ def test_seeded_topology_without_bypass_passes() -> None:
             lambda: seeded_graph(lambda b: b.add_edge("teacher", "output_guard")),
         ),
         (
+            "alert_human to teacher",
+            lambda: seeded_graph(lambda b: b.add_edge("alert_human", "teacher")),
+        ),
+        (
+            "alert_human to load_state",
+            lambda: seeded_graph(lambda b: b.add_edge("alert_human", "load_state")),
+        ),
+        ("safe_reply to send", lambda: seeded_graph(lambda b: b.add_edge("safe_reply", "send"))),
+        (
             "undeclared Command goto send",
             lambda: seeded_graph(add_sneaky_router),
         ),
@@ -126,6 +139,33 @@ def test_seeded_topology_without_bypass_passes() -> None:
 )
 def test_seeded_bad_graphs_fail_the_check(name: str, graph_factory: Callable[[], Pregel]) -> None:
     assert path_violations(graph_factory()), name
+
+
+def test_teacher_is_unreachable_from_alert_human_in_the_real_graph() -> None:
+    deps = GraphDeps(tutor_sessions=None, commit=no_commit, deliver=no_delivery)
+    graph = build_graph(deps)  # type: ignore[arg-type]
+    edges = edges_of(graph)
+    assert "teacher" in reachable(edges, "input_guard", set())
+    assert reachable(edges, "alert_human", set()) == {
+        "alert_human",
+        "safe_reply",
+        "output_guard",
+        "send",
+        "commit",
+        END,
+    }
+
+
+def test_new_edges_are_exactly_the_guard_routes() -> None:
+    deps = GraphDeps(tutor_sessions=None, commit=no_commit, deliver=no_delivery)
+    edges = edges_of(build_graph(deps))  # type: ignore[arg-type]
+    assert {e for e in edges if e[0] in {"input_guard", "alert_human", "safe_reply"}} == {
+        ("input_guard", "load_state"),
+        ("input_guard", "alert_human"),
+        ("input_guard", "safe_reply"),
+        ("alert_human", "safe_reply"),
+        ("safe_reply", "output_guard"),
+    }
 
 
 def test_graph_sets_recursion_limit() -> None:
@@ -141,10 +181,10 @@ async def test_undeclared_command_on_a_node_with_static_edges_is_caught_at_run_t
 
     graph = seeded_graph(
         overrides={
-            "input_guard": input_guard,
+            "input_guard": make_input_guard(100),
             "teacher": teacher_with_hidden_goto,
             "sentinel": stub_sentinel,
-            "output_guard": make_output_guard(100),
+            "output_guard": make_output_guard(100, "fb"),
         }
     )
     assert path_violations(graph) == []
@@ -155,3 +195,49 @@ async def test_undeclared_command_on_a_node_with_static_edges_is_caught_at_run_t
         )
     ]
     assert transition_violations(graph, events)
+
+
+async def test_undeclared_command_from_alert_human_to_teacher_is_caught_at_run_time() -> None:
+    def alert_with_hidden_goto(state: TurnState) -> Command:
+        return Command(update=alert_human(state), goto="teacher")
+
+    graph = seeded_graph(
+        overrides={
+            "input_guard": make_input_guard(100),
+            "alert_human": alert_with_hidden_goto,
+            "safe_reply": make_safe_reply("safe"),
+            "teacher": stub_teacher,
+            "sentinel": stub_sentinel,
+            "output_guard": make_output_guard(100, "fb"),
+        }
+    )
+    assert path_violations(graph) == []
+    events = [
+        event
+        async for event in graph.astream(
+            {"learner_key": "syn_x", "update_id": 1, "text": f"{DISTRESS_MARKER} hi"},
+            stream_mode="debug",
+        )
+    ]
+    assert transition_violations(graph, events)
+
+
+async def test_declared_distress_run_has_no_transition_violations() -> None:
+    graph = seeded_graph(
+        overrides={
+            "input_guard": make_input_guard(100),
+            "alert_human": alert_human,
+            "safe_reply": make_safe_reply("safe"),
+            "output_guard": make_output_guard(100, "fb"),
+        }
+    )
+    events = [
+        event
+        async for event in graph.astream(
+            {"learner_key": "syn_x", "update_id": 1, "text": f"{DISTRESS_MARKER} hi"},
+            stream_mode="debug",
+        )
+    ]
+    ran = [e["payload"]["name"] for e in events if e["type"] == "task"]
+    assert ran == ["input_guard", "alert_human", "safe_reply", "output_guard", "send", "commit"]
+    assert transition_violations(graph, events) == []

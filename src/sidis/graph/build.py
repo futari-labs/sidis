@@ -10,13 +10,17 @@ from sidis.crashpoints import crashpoint, hold_before_send
 from sidis.graph.deps import GraphDeps
 from sidis.graph.load_state import make_load_state
 from sidis.graph.state import TurnState
-from sidis.guards.input_guard import input_guard
+from sidis.guards.alert import alert_human, make_safe_reply
+from sidis.guards.input_guard import make_input_guard, route_after_input_guard
 from sidis.guards.output_guard import make_output_guard
+from sidis.prompts import load_fixed_reply
 from sidis.sentinel.stub import route_after_sentinel, stub_sentinel
 from sidis.teacher.stub import stub_teacher
 
 NODE_NAMES = (
     "input_guard",
+    "alert_human",
+    "safe_reply",
     "load_state",
     "teacher",
     "sentinel",
@@ -28,7 +32,13 @@ NODE_NAMES = (
 
 def wire_edges(builder: StateGraph) -> None:
     builder.add_edge(START, "input_guard")
-    builder.add_edge("input_guard", "load_state")
+    builder.add_conditional_edges(
+        "input_guard",
+        route_after_input_guard,
+        {"ok": "load_state", "blocked": "safe_reply", "distress": "alert_human"},
+    )
+    builder.add_edge("alert_human", "safe_reply")
+    builder.add_edge("safe_reply", "output_guard")
     builder.add_edge("load_state", "teacher")
     builder.add_edge("teacher", "sentinel")
     builder.add_conditional_edges(
@@ -65,11 +75,13 @@ def build_graph(
         return {}
 
     nodes: dict[str, Any] = {
-        "input_guard": input_guard,
+        "input_guard": make_input_guard(deps.input_max_chars),
+        "alert_human": alert_human,
+        "safe_reply": make_safe_reply(load_fixed_reply("safe_reply").text),
         "load_state": make_load_state(deps.tutor_sessions, deps.probe_load_state_write),
         "teacher": stub_teacher,
         "sentinel": sentinel,
-        "output_guard": make_output_guard(deps.reply_max_chars),
+        "output_guard": make_output_guard(deps.reply_max_chars, load_fixed_reply("fallback").text),
         "send": send,
         "commit": commit_node,
     }

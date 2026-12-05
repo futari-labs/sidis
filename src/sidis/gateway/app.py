@@ -58,6 +58,7 @@ async def run(settings: Settings) -> None:
                     probe_load_state_write=settings.test_load_state_write,
                     deliver=deliver,
                     reply_max_chars=settings.reply_max_chars,
+                    input_max_chars=settings.input_max_chars,
                     recursion_limit=settings.recursion_limit,
                 ),
                 checkpointer,

@@ -11,6 +11,10 @@ from sidis.db import keys
 from sidis.db.engine import make_sessions
 from sidis.db.models import (
     ConversationTurn,
+    EscalationItem,
+    EscalationSeverity,
+    EscalationSource,
+    EscalationStatus,
     SentinelReview,
     Session,
     TurnCategory,
@@ -62,8 +66,10 @@ def make_commit(
 ) -> Callable[[TurnState], Awaitable[TurnState]]:
     async def commit(state: TurnState) -> TurnState:
         learner_key, update_id = state["learner_key"], state["update_id"]
-        drafts, reviews = state["drafts"], state["reviews"]
-        final = len(drafts) - 1
+        reviews = state["reviews"]
+        replies = [(d["revision"], d["text"]) for d in state["drafts"]] or [(0, "")]
+        final = replies[-1][0]
+        chunk_id = state.get("chunk_id")
         turns: list[dict[str, Any]] = []
         texts: list[dict[str, Any]] = []
         async with sessions.begin() as session:
@@ -73,15 +79,14 @@ def make_commit(
                 _turn_row(
                     learner_turn,
                     session_id,
-                    state["chunk_id"],
+                    chunk_id,
                     TurnRole.LEARNER,
                     TurnStatus.DELIVERED,
                 )
             )
             texts.append({"turn_id": learner_turn, "body": state["text"]})
             teacher_turns: dict[int, uuid.UUID] = {}
-            for draft in drafts:
-                revision = draft["revision"]
+            for revision, draft_text in replies:
                 is_final = revision == final
                 teacher_turn = keys.turn_id(learner_key, update_id, TurnRole.TEACHER, revision)
                 teacher_turns[revision] = teacher_turn
@@ -90,29 +95,47 @@ def make_commit(
                     delivered = state.get("delivered", False)
                     status = TurnStatus.DELIVERED if delivered else TurnStatus.UNDELIVERED
                 turns.append(
-                    _turn_row(teacher_turn, session_id, state["chunk_id"], TurnRole.TEACHER, status)
+                    _turn_row(teacher_turn, session_id, chunk_id, TurnRole.TEACHER, status)
                 )
-                body = state["reply_text"] if is_final else draft["text"]
+                body = state["reply_text"] if is_final else draft_text
                 texts.append({"turn_id": teacher_turn, "body": body})
             await session.execute(insert(ConversationTurn).on_conflict_do_nothing(), turns)
             await session.execute(text(f"SET LOCAL ROLE {RAW_ROLE}"))
             await session.execute(insert(TurnText).on_conflict_do_nothing(), texts)
             await session.execute(text("RESET ROLE"))
-            await session.execute(
-                insert(SentinelReview).on_conflict_do_nothing(),
-                [
+            if (proposal := state.get("escalation")) is not None:
+                await session.execute(
+                    insert(EscalationItem).on_conflict_do_nothing(),
                     {
-                        "review_id": keys.review_id(learner_key, update_id, r["revision_number"]),
-                        "proposed_turn_id": teacher_turns[r["revision_number"]],
-                        "revision_number": r["revision_number"],
-                        "verdict": r["verdict"],
-                        "rule_ids_json": r["rule_ids"],
-                        "evidence_refs_json": [],
-                        "revision_reason": r["revision_reason"],
-                    }
-                    for r in reviews
-                ],
-            )
+                        "escalation_id": keys.escalation_id(
+                            learner_key, update_id, proposal["source"]
+                        ),
+                        "learner_key": learner_key,
+                        "session_id": session_id,
+                        "source_turn_id": learner_turn,
+                        "source": EscalationSource(proposal["source"]),
+                        "severity": EscalationSeverity(proposal["severity"]),
+                        "status": EscalationStatus.OPEN,
+                    },
+                )
+            if reviews:
+                await session.execute(
+                    insert(SentinelReview).on_conflict_do_nothing(),
+                    [
+                        {
+                            "review_id": keys.review_id(
+                                learner_key, update_id, r["revision_number"]
+                            ),
+                            "proposed_turn_id": teacher_turns[r["revision_number"]],
+                            "revision_number": r["revision_number"],
+                            "verdict": r["verdict"],
+                            "rule_ids_json": r["rule_ids"],
+                            "evidence_refs_json": [],
+                            "revision_reason": r["revision_reason"],
+                        }
+                        for r in reviews
+                    ],
+                )
         return {}
 
     return commit
