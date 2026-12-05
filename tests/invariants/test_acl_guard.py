@@ -1,9 +1,13 @@
 """The ACL guard fails a test that leaves a guarded role changed, whatever kind of change it is.
 
-Each case runs a small suite with the guard on a scratch role and database, so no case touches
-the real `sidis_*` roles that other runs share. The cases cover every kind of change the guard
-reads, and the moments a change can hide: before the first database test, in a module fixture's
-teardown, and in a session fixture's teardown.
+Each case runs a small suite with the guard on a scratch role, database and template, so no case
+touches the real `sidis_*` roles or `template1` that other runs share. The cases cover every kind
+of change the guard reads, the kinds only the full dump comparison sees, and the moments a change
+can hide: before the first database test, in a module fixture's teardown, in a session fixture's
+teardown, and behind a teardown that skips.
+
+A scratch suite changes shared objects of the cluster (a role, a parameter, `postgres`). It holds
+the guard lock exclusively for its whole run, so a concurrent suite's guard never reads it.
 """
 
 from collections.abc import Iterator
@@ -13,13 +17,22 @@ import pytest
 from tools.live import dbenv
 
 from sidis.db.session import RAW_ROLE, Role
+from tests.acl import TEMPLATE_LOCK, advisory_lock, exclusive_guard_lock
 from tests.conftest import RUN_SCOPE
 
 pytest_plugins = ["pytester"]
 
 SUFFIX = dbenv.worktree_name()
 ROLE = f"sidis_guard_{SUFFIX}"
-DATABASE = f"sidis_guard_{SUFFIX}"
+OTHER = f"guardother_{SUFFIX}"
+LOOKALIKE = f"{ROLE}_twin"
+OWNER = f"guardowner_{SUFFIX}"
+NEW = f"{ROLE}_new"
+NEW_LOGIN = f"guardlogin_{SUFFIX}"
+NEW_SUPER = f"guardsuper_{SUFFIX}"
+DATABASE = f"sidis_guard_db_{SUFFIX}"
+TEMPLATE = f"sidis_guard_tpl_{SUFFIX}"
+SCRATCH_ROLES = (ROLE, OTHER, LOOKALIKE, OWNER, NEW, NEW_LOGIN, NEW_SUPER)
 
 SETUP = """
 CREATE SCHEMA app;
@@ -34,8 +47,13 @@ CREATE TYPE app.ty AS ENUM ('a');
 CREATE FOREIGN DATA WRAPPER fdw;
 CREATE SERVER srv FOREIGN DATA WRAPPER fdw;
 CREATE FOREIGN TABLE app.ft (a int) SERVER srv;
+CREATE TABLE app.t2 (a int);
+CREATE FUNCTION app.trg() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END';
+CREATE TRIGGER tg BEFORE INSERT ON app.t FOR EACH ROW EXECUTE FUNCTION app.trg();
+CREATE FUNCTION app.dfn() RETURNS int LANGUAGE sql SECURITY DEFINER AS 'SELECT 1';
 GRANT USAGE ON SCHEMA app TO {R};
 GRANT SELECT ON app.t TO {R};
+GRANT SELECT ON app.t2 TO {R};
 """
 
 # Every statement leaves one change behind, in the database named first.
@@ -94,11 +112,62 @@ LEAKS: dict[str, tuple[str, str]] = {
         "{D}",
         "CREATE FUNCTION app.d() RETURNS int LANGUAGE sql SECURITY DEFINER AS 'SELECT 1'",
     ),
+    "second_run_role": ("{D}", "ALTER ROLE {O} CONNECTION LIMIT 7"),
+    "grantor_only": ("{D}", "ALTER TABLE app.t2 OWNER TO {W}"),
+    "template_database_privilege": ("{D}", "GRANT CREATE ON DATABASE {T} TO {R}"),
     "schema_in_postgres": ("postgres", "GRANT CREATE ON SCHEMA public TO {R}"),
     "default_in_postgres": (
         "postgres",
         "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO {R}",
     ),
+}
+
+# Changes the per-test rows do not read. Each runs in a module of its own, which is where the
+# full comparison of every catalog blames it.
+FULL_LEAKS: dict[str, tuple[str, str]] = {
+    "rule": ("{D}", "CREATE RULE r AS ON INSERT TO app.t DO INSTEAD NOTHING"),
+    "rls_enable": ("{D}", "ALTER TABLE app.t ENABLE ROW LEVEL SECURITY"),
+    "rls_force": ("{D}", "ALTER TABLE app.t FORCE ROW LEVEL SECURITY"),
+    "policy": ("{D}", "CREATE POLICY p ON app.t USING (true)"),
+    "disable_trigger": ("{D}", "ALTER TABLE app.t DISABLE TRIGGER ALL"),
+    "replica_identity": ("{D}", "ALTER TABLE app.t REPLICA IDENTITY FULL"),
+    "event_trigger": (
+        "{D}",
+        "CREATE FUNCTION app.et() RETURNS event_trigger LANGUAGE plpgsql AS 'BEGIN END'; "
+        "CREATE EVENT TRIGGER et ON ddl_command_start EXECUTE FUNCTION app.et()",
+    ),
+    "publication": ("{D}", "CREATE PUBLICATION pub FOR TABLE app.t"),
+    "function_body": (
+        "{D}",
+        "CREATE OR REPLACE FUNCTION app.dfn() RETURNS int LANGUAGE sql SECURITY DEFINER "
+        "AS 'SELECT 2'",
+    ),
+    "function_search_path": ("{D}", "ALTER FUNCTION app.dfn() SET search_path = pg_temp"),
+    "new_role_named_like_a_run_role": ("postgres", "CREATE ROLE {N}"),
+    "new_login_role": ("postgres", "CREATE ROLE {LOGIN} LOGIN"),
+    "new_superuser": ("postgres", "CREATE ROLE {SUPER} SUPERUSER"),
+    "template_security_definer": (
+        "{T}",
+        "CREATE FUNCTION public.d() RETURNS int LANGUAGE sql SECURITY DEFINER AS 'SELECT 1'",
+    ),
+    "template_schema_grant": ("{T}", "GRANT CREATE ON SCHEMA public TO {R}"),
+    "template_public_grant": ("{T}", "GRANT CREATE ON SCHEMA public TO PUBLIC"),
+    "template_rule": (
+        "{T}",
+        "CREATE TABLE public.x (a int); CREATE RULE r AS ON INSERT TO public.x DO INSTEAD NOTHING",
+    ),
+}
+
+NAMES = {
+    "{R}": ROLE,
+    "{O}": OTHER,
+    "{L}": LOOKALIKE,
+    "{W}": OWNER,
+    "{N}": NEW,
+    "{LOGIN}": NEW_LOGIN,
+    "{SUPER}": NEW_SUPER,
+    "{D}": DATABASE,
+    "{T}": TEMPLATE,
 }
 
 CONFTEST = f"""
@@ -110,7 +179,7 @@ from tests.acl import AclGuard, Scope
 
 
 def pytest_configure(config):
-    scope = Scope(({ROLE!r},), {DATABASE!r})
+    scope = Scope(({ROLE!r}, {OTHER!r}), {DATABASE!r}, {ROLE!r}, {TEMPLATE!r}, lock=False)
     config.pluginmanager.register(AclGuard(scope), "acl-guard")
 
 
@@ -123,48 +192,74 @@ def database_url(request):
 LEAK_FUNCTION = f"""
 import psycopg
 
+NAMES = {NAMES!r}
+
+
+def fill(text):
+    for placeholder, name in NAMES.items():
+        text = text.replace(placeholder, name)
+    return text
+
 
 def leak(sql, database="{{D}}"):
-    def fill(text):
-        return text.replace("{{R}}", {ROLE!r}).replace("{{D}}", {DATABASE!r})
-
     with psycopg.connect(f"dbname={{fill(database)}}", autocommit=True) as conn:
         conn.execute(fill(sql))
 """
 
 
+def fill(text: str) -> str:
+    for placeholder, name in NAMES.items():
+        text = text.replace(placeholder, name)
+    return text
+
+
 def run_sql(database: str, sql: str) -> None:
-    with psycopg.connect(f"dbname={database.replace('{D}', DATABASE)}", autocommit=True) as conn:
-        conn.execute(sql.replace("{R}", ROLE).replace("{D}", DATABASE))  # type: ignore[arg-type]
+    with psycopg.connect(f"dbname={fill(database)}", autocommit=True) as conn:
+        conn.execute(fill(sql))  # type: ignore[arg-type]
 
 
 def drop_scratch() -> None:
     dbenv.drop_database(DATABASE)
+    dbenv.drop_database(TEMPLATE)
     with psycopg.connect("dbname=postgres", autocommit=True) as conn:
-        exists = conn.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (ROLE,)).fetchone()
-    if exists:
-        run_sql("postgres", "DROP OWNED BY {R}")
-        run_sql("postgres", "REVOKE SET ON PARAMETER log_statement FROM {R}")
-        run_sql("postgres", "DROP ROLE {R}")
+        found = conn.execute(
+            "SELECT rolname FROM pg_roles WHERE rolname = ANY(%s)", (list(SCRATCH_ROLES),)
+        ).fetchall()
+        for (role,) in found:
+            conn.execute(f'DROP OWNED BY "{role}"')  # type: ignore[arg-type]
+            conn.execute(f'REVOKE SET ON PARAMETER log_statement FROM "{role}"')  # type: ignore[arg-type]
+            conn.execute(f'DROP ROLE "{role}"')  # type: ignore[arg-type]
+
+
+def copy_template() -> None:
+    """A scratch template that is a copy of template1, then the scratch database copied from it."""
+    dbenv.create_database(TEMPLATE)
+    with advisory_lock(TEMPLATE_LOCK), psycopg.connect("dbname=postgres", autocommit=True) as conn:
+        conn.execute(f'CREATE DATABASE "{DATABASE}" TEMPLATE "{TEMPLATE}"')  # type: ignore[arg-type]
 
 
 @pytest.fixture
 def scratch() -> Iterator[None]:
-    drop_scratch()
-    run_sql("postgres", "CREATE ROLE {R}")
-    dbenv.create_database(DATABASE)
-    run_sql(DATABASE, SETUP)
-    try:
-        yield
-    finally:
-        drop_scratch()
-        with psycopg.connect("dbname=postgres") as conn:
-            role = conn.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (ROLE,)).fetchone()
-            acl = conn.execute(
-                "SELECT 1 FROM pg_parameter_acl WHERE paracl::text LIKE %s", (f"%{ROLE}%",)
-            )
-            assert role is None
-            assert acl.fetchone() is None
+    """Scratch roles, template and database, made and dropped under the exclusive guard lock."""
+    with exclusive_guard_lock():
+        try:
+            drop_scratch()
+            for role in (ROLE, OTHER, LOOKALIKE, OWNER):
+                run_sql("postgres", f'CREATE ROLE "{role}"')
+            copy_template()
+            run_sql(DATABASE, SETUP)
+            yield
+        finally:
+            drop_scratch()
+            with psycopg.connect("dbname=postgres") as conn:
+                left = conn.execute(
+                    "SELECT 1 FROM pg_roles WHERE rolname = ANY(%s)", (list(SCRATCH_ROLES),)
+                ).fetchone()
+                acl = conn.execute(
+                    "SELECT 1 FROM pg_parameter_acl WHERE paracl::text LIKE %s", (f"%{ROLE}%",)
+                )
+                assert left is None
+                assert acl.fetchone() is None
 
 
 def errored(result: pytest.RunResult) -> set[str]:
@@ -251,7 +346,7 @@ def test_uses_the_database(database_url):
     assert result.ret != 0
 
 
-def test_a_change_made_while_setting_up_a_fixture_before_the_database_fails_the_session(
+def test_a_change_made_while_setting_up_a_fixture_before_the_database_is_not_absorbed(
     pytester: pytest.Pytester, scratch: None
 ) -> None:
     result = run_suite(
@@ -272,7 +367,47 @@ def test_a(database_url):
 """,
     )
     assert errored(result) == {"test_setup.py::test_a"}
-    result.stdout.fnmatch_lines(["*before the database was migrated*"])
+    result.stdout.fnmatch_lines(["*after every fixture tore down*"])
+    assert result.ret != 0
+
+
+def test_a_leak_whose_teardown_skips_or_xfails_still_fails_and_is_not_absorbed(
+    pytester: pytest.Pytester, scratch: None
+) -> None:
+    result = run_suite(
+        pytester,
+        test_skips="""
+import pytest
+
+from leaklib import leak
+
+
+@pytest.fixture
+def skips():
+    yield
+    pytest.skip("teardown skips")
+
+
+@pytest.fixture
+def xfails():
+    yield
+    pytest.xfail("teardown xfails")
+
+
+def test_skip_leak(skips):
+    leak("ALTER ROLE {R} CONNECTION LIMIT 9")
+
+
+def test_xfail_leak(xfails):
+    leak("ALTER ROLE {R} VALID UNTIL '2099-01-01'")
+
+
+def test_uses_the_database(database_url):
+    pass
+""",
+    )
+    assert errored(result) == {"test_skips.py::test_skip_leak", "test_skips.py::test_xfail_leak"}
+    result.stdout.fnmatch_lines(["*after every fixture tore down*"])
     assert result.ret != 0
 
 
@@ -349,3 +484,58 @@ def pytest_sessionfinish(session):
     result.assert_outcomes(passed=1)
     result.stdout.fnmatch_lines(["*after every fixture tore down*"])
     assert result.ret != 0
+
+
+def test_a_change_only_the_full_comparison_reads_fails_the_module_that_left_it(
+    pytester: pytest.Pytester, scratch: None
+) -> None:
+    modules = {
+        f"test_full_{name}": f"""
+from leaklib import leak
+
+
+def test_leak(database_url):
+    leak({sql!r}, {database!r})
+"""
+        for name, (database, sql) in FULL_LEAKS.items()
+    }
+    result = run_suite(pytester, **modules)
+    assert errored(result) == {f"test_full_{name}.py::test_leak" for name in FULL_LEAKS}
+    result.assert_outcomes(passed=len(FULL_LEAKS), errors=len(FULL_LEAKS))
+    result.stdout.fnmatch_lines(["*last test of its module (test_full_*)*"])
+    assert result.ret != 0
+
+
+def test_a_change_to_a_role_that_only_looks_like_a_run_role_passes(
+    pytester: pytest.Pytester, scratch: None
+) -> None:
+    result = run_suite(
+        pytester,
+        test_lookalike="""
+from leaklib import leak
+
+
+def test_a(database_url):
+    leak("ALTER ROLE {L} CONNECTION LIMIT 3", "postgres")
+    leak("ALTER ROLE {L} SET statement_timeout = '5s'", "postgres")
+    leak("GRANT pg_monitor TO {L}", "postgres")
+    leak("GRANT SELECT ON app.t TO {L}")
+
+
+def test_b(database_url):
+    pass
+""",
+    )
+    result.assert_outcomes(passed=2)
+    assert result.ret == 0
+
+
+def test_a_template_that_already_holds_a_security_definer_function_stops_the_session(
+    pytester: pytest.Pytester, scratch: None
+) -> None:
+    run_sql(
+        "{T}", "CREATE FUNCTION public.d() RETURNS int LANGUAGE sql SECURITY DEFINER AS 'SELECT 1'"
+    )
+    result = run_suite(pytester, test_clean="def test_a(database_url): pass\n")
+    result.stderr.fnmatch_lines(["*grants a role a right or defines a function*"])
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
