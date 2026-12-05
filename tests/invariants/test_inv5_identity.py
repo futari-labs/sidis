@@ -22,6 +22,7 @@ from sidis.db.session import Role
 from sidis.gateway.handlers import Gateway, make_deliver
 from sidis.gateway.inbox import Inbox
 from sidis.gateway.turns import TurnRunner
+from sidis.gateway.whitelist import Whitelist
 from tests.conftest import REDIS_PREFIX, TEST_DB
 from tests.graph.conftest import split_role_graph
 
@@ -45,6 +46,7 @@ async def can_select_identity(sessions: async_sessionmaker) -> bool:
         (Role.COMMIT, False),
         (Role.CHECKPOINT, False),
         (Role.EXAMINER, False),
+        (Role.ADMIN, False),
         (Role.GATEWAY, True),
         (Role.ENROL, True),
     ],
@@ -119,10 +121,12 @@ async def one_turn(
     fake = FakeTelegram()
     await fake.start()
     bot = Bot("123456:TEST", session=AiohttpSession(api=TelegramAPIServer.from_base(fake.base_url)))
-    inbox = Inbox(redis_client, REDIS_PREFIX)
+    inbox = Inbox(redis_client, REDIS_PREFIX, 10)
     notified: list[str] = []
     gateway_sessions = role_sessions(Role.GATEWAY)
-    gateway = Gateway(bot, gateway_sessions, inbox, notified.append, "pepper")
+    gateway = Gateway(
+        bot, gateway_sessions, inbox, notified.append, "pepper", Whitelist(gateway_sessions)
+    )
     dispatcher = Dispatcher()
     dispatcher.include_router(gateway.router())
     caplog.set_level(logging.DEBUG)
@@ -137,7 +141,9 @@ async def one_turn(
             queued = await redis_dump(redis_client)
             entry = await inbox.head(learner.learner_key)
             assert entry is not None
-            await TurnRunner(graph, inbox, _no_typing, 4).run(learner.learner_key, entry)
+            await TurnRunner(graph, inbox, gateway_sessions, _no_typing, 4).run(
+                learner.learner_key, entry
+            )
         yield Turn(
             learner=learner,
             logs=caplog.text,

@@ -206,17 +206,22 @@ def revision_within_limit(review: SentinelReviewData) -> list[Violation]:
 
 
 def consent_allows_service(
-    consents: Sequence[ConsentRecordData], now: datetime, guardian_required: bool
+    learner_key: str,
+    consents: Sequence[ConsentRecordData],
+    now: datetime,
+    guardian_required: bool,
 ) -> list[Violation]:
     """Serve only with active LEARNER consent, plus active GUARDIAN consent where required.
 
+    Records of any other learner are ignored, so no learner is served on another's consent.
     A record is active from given_at until withdrawn_at. Whether a guardian is required is a
     policy the caller supplies. A learner who withdrew and later consented again has a new record.
     """
 
     def active(kind: ConsentType) -> bool:
         return any(
-            c.consent_type is kind
+            c.learner_key == learner_key
+            and c.consent_type is kind
             and c.given_at <= now
             and (c.withdrawn_at is None or now < c.withdrawn_at)
             for c in consents

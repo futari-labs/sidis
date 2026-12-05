@@ -198,16 +198,18 @@ async def test_the_examiner_role_has_no_access_to_learner_tables(
 
 
 RAW_TURN = "INSERT INTO raw.turn_text (turn_id, body) VALUES (gen_random_uuid(), 'x')"
-ROLE_STRINGS = {"sidis_commit", "sidis_enrol", "sidis_raw"}
+ROLE_STRINGS = {"sidis_commit", "sidis_enrol", "sidis_raw", "sidis_admin"}
 ALLOWED = {
     "commit_engine": {"graph/commit.py"},
     "enrol_engine": {"admin/enrol.py"},
+    "admin_engine": {"admin/bot.py"},
     "make_engine": {"db/session.py", "cli.py"},
     "create_async_engine": {"db/engine.py"},
     ".database_url": {"config.py", "cli.py"},
     "RAW_ROLE": {"db/session.py", "graph/commit.py"},
     "Role.COMMIT": {"db/session.py", "graph/commit.py", "gateway/app.py"},
     "Role.ENROL": {"db/session.py", "admin/enrol.py", "cli.py"},
+    "Role.ADMIN": {"db/session.py", "admin/bot.py"},
     "sidis_strings": {"db/session.py", "graph/checkpoint.py"},
 }
 
@@ -239,9 +241,10 @@ def test_only_the_allowed_files_name_a_privileged_engine_or_role(name: str) -> N
     assert users_of(name, SRC) <= ALLOWED[name]
 
 
-def test_the_commit_and_enrol_engines_each_have_their_one_user() -> None:
+def test_the_commit_enrol_and_admin_engines_each_have_their_one_user() -> None:
     assert users_of("commit_engine", SRC) == {"graph/commit.py"}
     assert users_of("enrol_engine", SRC) == {"admin/enrol.py"}
+    assert users_of("admin_engine", SRC) == {"admin/bot.py"}
 
 
 SNEAKY = {
@@ -251,9 +254,11 @@ SNEAKY = {
     ),
     "commit_engine": "from sidis.db.session import commit_engine\n",
     "enrol_engine": "from sidis.db.session import enrol_engine\n",
+    "admin_engine": "from sidis.db.session import admin_engine\n",
     ".database_url": "from sidis.config import DatabaseSettings\nDatabaseSettings().database_url\n",
     "Role.COMMIT": "from sidis.db.session import Role\nRole.COMMIT\n",
     "Role.ENROL": "from sidis.db.session import Role\nRole.ENROL\n",
+    "Role.ADMIN": "from sidis.db.session import Role\nRole.ADMIN\n",
     "RAW_ROLE": "from sidis.db.session import RAW_ROLE\n",
     "sidis_strings": "ROLE = 'sidis_commit'\n",
 }

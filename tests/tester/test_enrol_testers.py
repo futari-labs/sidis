@@ -86,8 +86,17 @@ async def test_only_listed_ids_are_enrolled_and_students_are_untouched(
     assert set(rows) == {X, student.telegram_user_id}
     assert rows[student.telegram_user_id].revoked_at is None
     async with sessions() as session:
-        total = await session.scalar(select(func.count()).select_from(ConsentRecord))
-    assert total == 1
+        by_enrol_testers = await session.scalar(
+            select(func.count())
+            .select_from(ConsentRecord)
+            .where(ConsentRecord.recorded_by == "enrol-testers")
+        )
+        student_consents = await session.scalars(
+            select(ConsentRecord).where(ConsentRecord.learner_key == student.learner_key)
+        )
+        student_withdrawn = [c.withdrawn_at for c in student_consents]
+    assert by_enrol_testers == 1
+    assert student_withdrawn == [None]
 
 
 async def test_a_listed_id_already_enrolled_as_a_student_is_refused(

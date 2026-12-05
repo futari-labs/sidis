@@ -13,8 +13,9 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from sidis.crashpoints import crashpoint, receipt_fault
 from sidis.gateway.identity import active_chat_id, active_learner_key, log_id
-from sidis.gateway.inbox import Inbox, InboxEntry
-from sidis.gateway.whitelist import may_serve
+from sidis.gateway.inbox import Inbox, InboxEntry, Receipt
+from sidis.gateway.testers import tester_may_be_served
+from sidis.gateway.whitelist import Refusal, Whitelist
 
 log = logging.getLogger(__name__)
 
@@ -29,16 +30,16 @@ class Gateway:
         inbox: Inbox,
         notify: Callable[[str], None],
         pepper: str,
+        whitelist: Whitelist,
         handler_delay: float = 0.0,
-        admin_telegram_ids: frozenset[int] = frozenset(),
     ) -> None:
         self.bot = bot
         self.sessions = sessions
         self.inbox = inbox
         self.notify = notify
         self.pepper = pepper
+        self.whitelist = whitelist
         self.handler_delay = handler_delay
-        self.admin_telegram_ids = admin_telegram_ids
         self._background: set[asyncio.Task[None]] = set()
 
     def router(self) -> Router:
@@ -57,16 +58,21 @@ class Gateway:
             self._fail_closed(error, update_id)
         if received is None:
             return
-        learner_key, appended = received
+        learner_key, receipt = received
         crashpoint("after_receipt", update_id)
-        if not appended:
+        if receipt is Receipt.RATE_LIMITED:
+            log.info(
+                "refused %s update_id=%s learner=%s", Refusal.RATE_LIMITED, update_id, learner_key
+            )
+            return
+        if receipt is Receipt.DUPLICATE:
             log.info("dropped duplicate update_id=%s learner=%s", update_id, learner_key)
             return
         log.info("received update_id=%s learner=%s", update_id, learner_key)
         self._start_typing(message.chat.id)
         self.notify(learner_key)
 
-    async def _record(self, message: Message, update_id: int) -> tuple[str, bool] | None:
+    async def _record(self, message: Message, update_id: int) -> tuple[str, Receipt] | None:
         """Write the update to the inbox. Returns None when it is ignored."""
         receipt_fault(update_id)
         if message.from_user is None or message.text is None:
@@ -77,9 +83,10 @@ class Gateway:
             sender = log_id(self.pepper, message.from_user.id)
             log.info("ignored unknown or revoked sender=%s update_id=%s", sender, update_id)
             return None
-        if not may_serve(learner_key, message.from_user.id, self.admin_telegram_ids):
+        refusal = await self.whitelist.check(learner_key, message.from_user.id)
+        if refusal is not None:
             sender = log_id(self.pepper, message.from_user.id)
-            log.info("ignored unlisted tester sender=%s update_id=%s", sender, update_id)
+            log.info("refused %s sender=%s update_id=%s", refusal, sender, update_id)
             return None
         entry = InboxEntry(update_id, message.text, datetime.now(UTC).isoformat())
         return learner_key, await self.inbox.receive(learner_key, entry)
@@ -121,7 +128,7 @@ def make_deliver(
         if chat_id is None:
             log.warning("no active identity for learner=%s, reply not sent", learner_key)
             return False
-        if not may_serve(learner_key, chat_id, admin_telegram_ids):
+        if not tester_may_be_served(learner_key, chat_id, admin_telegram_ids):
             log.warning("learner=%s is not served, reply not sent", learner_key)
             return False
         try:

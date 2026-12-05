@@ -41,7 +41,7 @@ stat -f %Lp "$(brew --prefix)/var/db/redis"   # 700
 
 ### Database roles
 
-`alembic upgrade head` (run by `setup.sh` and `deploy.sh`) creates seven roles and their grants. Roles belong to the Postgres cluster, so the migration needs a role that may create roles. The Homebrew superuser (your macOS user) can. Migration `0004` creates the roles and migration `0005` sets the grants. A later change to a grant goes in a new migration.
+`alembic upgrade head` (run by `setup.sh` and `deploy.sh`) creates eight roles and their grants. Roles belong to the Postgres cluster, so the migration needs a role that may create roles. The Homebrew superuser (your macOS user) can. Migration `0004` creates the roles, migration `0005` sets the grants and migration `0006` adds `sidis_admin`. A later change to a grant goes in a new migration.
 
 | Role | Used by | May |
 | --- | --- | --- |
@@ -49,8 +49,9 @@ stat -f %Lp "$(brew --prefix)/var/db/redis"   # 700
 | `sidis_commit` | the `commit` node | insert turns, reviews and the three append-only tables; read and write `session`; write `learner_chunk_state` and `escalation_item` |
 | `sidis_raw` | `commit`, inside its transaction | insert into `raw.turn_text`, nothing else. It cannot log in |
 | `sidis_enrol` | `sidis enrol-synthetic` | read and write `learner`, `consent_record`, `identity.identity_map` |
-| `sidis_gateway` | receipt and delivery lookups | read `identity.identity_map` and `consent_record` |
+| `sidis_gateway` | receipt and delivery lookups, the consent checks | read `identity.identity_map` and `consent_record` |
 | `sidis_checkpoint` | the LangGraph checkpointer | only the verbs LangGraph and the pruner run: select on `checkpoint_migrations`; select, insert, update, delete on `checkpoints` and `checkpoint_writes`; select, insert, delete on `checkpoint_blobs`. It owns nothing and creates nothing |
+| `sidis_admin` | the read-only admin bot | select `learner_key`, `severity`, `status`, `created_at` on `escalation_item` and `created_at` on `conversation_turn`, nothing else. Every transaction defaults to read-only |
 | `sidis_examiner` | the Examiner, later | nothing yet |
 
 `sidis_commit` is a member of `sidis_raw` without inheriting its privileges. `commit` runs `SET LOCAL ROLE sidis_raw` for its one `raw.turn_text` insert, in the same transaction as the `conversation_turn` insert. Outside that statement `sidis_commit` cannot read or write `raw`.

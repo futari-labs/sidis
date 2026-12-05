@@ -1,7 +1,8 @@
 """One engine per database role. The role, not the code, decides what a connection may do.
 
-`commit_engine` is imported only by `sidis.graph.commit` and `enrol_engine` only by
-`sidis.admin.enrol` (tests/invariants checks this by AST).
+`commit_engine` is imported only by `sidis.graph.commit`, `enrol_engine` only by
+`sidis.admin.enrol` and `admin_engine` only by `sidis.admin.bot` (tests/invariants checks this
+by AST).
 """
 
 from enum import StrEnum
@@ -13,6 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from sidis.db.engine import make_engine
 
 RAW_ROLE = "sidis_raw"
+ADMIN_POOL_SIZE = 2
+READ_ONLY_OPTIONS = "-c default_transaction_read_only=on"
 
 
 class Role(StrEnum):
@@ -24,6 +27,7 @@ class Role(StrEnum):
     GATEWAY = "sidis_gateway"
     CHECKPOINT = "sidis_checkpoint"
     EXAMINER = "sidis_examiner"
+    ADMIN = "sidis_admin"
 
 
 ROLE_CHECK_SQL = (
@@ -81,3 +85,13 @@ def commit_engine(url: str) -> AsyncEngine:
 
 def enrol_engine(url: str) -> AsyncEngine:
     return make_engine(url)
+
+
+def admin_engine(url: str) -> AsyncEngine:
+    """Every transaction on this engine is read-only, so a write raises in Postgres."""
+    return make_engine(
+        url,
+        pool_size=ADMIN_POOL_SIZE,
+        max_overflow=0,
+        connect_args={"options": READ_ONLY_OPTIONS},
+    )

@@ -17,7 +17,15 @@ from tools.live import dbenv
 from sidis.config import DatabaseSettings
 from sidis.db import engine as engine_module
 from sidis.db.engine import make_engine
-from sidis.db.session import Role, WrongRoleError, check_role, role_url, verify_role
+from sidis.db.session import (
+    ADMIN_POOL_SIZE,
+    Role,
+    WrongRoleError,
+    admin_engine,
+    check_role,
+    role_url,
+    verify_role,
+)
 from sidis.graph import checkpoint
 from sidis.graph.checkpoint import CheckpointerNotReady, open_checkpointer, setup_checkpointer
 from tests.acl import acls
@@ -47,6 +55,14 @@ def test_settings_derive_every_role_url_without_the_owner_password() -> None:
     settings = DatabaseSettings(database_url=OWNER_URL)
     for role in Role:
         assert "ownerpw" not in settings.url_for(role)
+
+
+def test_the_admin_url_is_derived_with_no_password_and_an_explicit_one_wins() -> None:
+    settings = DatabaseSettings(database_url=OWNER_URL)
+    assert make_url(settings.url_for(Role.ADMIN)).username == "sidis_admin"
+    assert make_url(settings.url_for(Role.ADMIN)).password is None
+    explicit = "postgresql+psycopg://sidis_admin@h/d"
+    assert DatabaseSettings(admin_database_url=explicit).url_for(Role.ADMIN) == explicit
 
 
 def test_an_explicit_role_url_wins() -> None:
@@ -274,9 +290,14 @@ def test_the_bots_worst_case_connection_count_stays_within_the_budget() -> None:
     engine = make_engine("postgresql+psycopg:///x")
     assert engine.pool.size() == engine_module.POOL_SIZE  # type: ignore[attr-defined]
     assert engine.pool._max_overflow == engine_module.MAX_OVERFLOW  # type: ignore[attr-defined]
+    admin = admin_engine("postgresql+psycopg:///x")
+    assert admin.pool.size() == ADMIN_POOL_SIZE == 2  # type: ignore[attr-defined]
+    assert admin.pool._max_overflow == 0  # type: ignore[attr-defined]
     per_engine = engine_module.POOL_SIZE + engine_module.MAX_OVERFLOW
     bot_engines = 3  # tutor, gateway and commit (commit also serves the raw role)
-    assert bot_engines * per_engine + checkpoint.POOL_SIZE <= 40
+    ceiling = bot_engines * per_engine + checkpoint.POOL_SIZE + ADMIN_POOL_SIZE
+    assert ceiling == 36
+    assert ceiling <= 40
 
 
 def test_a_downgrade_leaves_the_cluster_wide_raw_membership_for_other_databases(

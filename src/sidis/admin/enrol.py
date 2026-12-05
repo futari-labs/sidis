@@ -50,6 +50,16 @@ async def enrol_synthetic(
         session.add(Learner(learner_key=key))
         await session.flush()
         session.add(IdentityMap(telegram_user_id=tg_id, learner_key=key))
+        session.add(
+            ConsentRecord(
+                consent_id=uuid.uuid4(),
+                learner_key=key,
+                consent_type=ConsentType.LEARNER,
+                consent_version="synthetic",
+                given_at=datetime.now(UTC),
+                recorded_by="enrol-synthetic",
+            )
+        )
     return Enrolment(key, tg_id)
 
 

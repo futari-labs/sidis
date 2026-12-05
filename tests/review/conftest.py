@@ -92,7 +92,7 @@ async def rig(
     redis_client: aioredis.Redis,
 ) -> AsyncIterator[Rig]:
     await seed_synthetic_chunk(sessions)
-    inbox = Inbox(redis_client, REDIS_PREFIX)
+    inbox = Inbox(redis_client, REDIS_PREFIX, 10)
     holder: dict[str, Rig] = {}
 
     async def deliver(learner_key: str, text: str) -> None:
