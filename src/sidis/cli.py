@@ -1,8 +1,8 @@
 import argparse
 import asyncio
 import logging
-from typing import NoReturn
 import os
+from typing import NoReturn
 
 from sidis import __doc__ as _doc
 from sidis.admin.enrol import enrol_synthetic, sync_testers
