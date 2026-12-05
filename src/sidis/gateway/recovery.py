@@ -40,16 +40,19 @@ class ThreadView:
 
     LangGraph's `next` leaves out a task whose writes are saved, so a crash just after
     `__start__` ran shows an empty `next` before any node ran. Only a finished run has no tasks.
+    `finished` names the tasks whose writes are saved: LangGraph gives only those a `result`.
     """
 
     update_id: int | None
     tasks: tuple[str, ...]
+    finished: frozenset[str] = frozenset()
 
     @classmethod
     def from_snapshot(cls, snapshot: StateSnapshot) -> "ThreadView":
         return cls(
             update_id=snapshot.values.get("update_id"),
             tasks=tuple(task.name for task in snapshot.tasks),
+            finished=frozenset(task.name for task in snapshot.tasks if task.result is not None),
         )
 
 
@@ -61,7 +64,9 @@ def recover(head: InboxEntry, state: ThreadView | None) -> Decision:
 
 def reply_sent(decision: Decision, state: ThreadView | None) -> bool:
     """True when the reply went out and only `commit` is left to run."""
-    return isinstance(decision, Resume) and state is not None and state.tasks == ("commit",)
+    if not isinstance(decision, Resume) or state is None:
+        return False
+    return state.tasks == ("commit",) or (state.tasks == ("send",) and "send" in state.finished)
 
 
 def reply_pending(decision: Decision, state: ThreadView | None) -> bool:
