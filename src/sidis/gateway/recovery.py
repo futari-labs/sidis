@@ -36,23 +36,32 @@ Decision = Resume | Start | Complete
 
 @dataclass(frozen=True)
 class ThreadView:
+    """`tasks` names every task of the latest checkpoint's step, finished or not.
+
+    LangGraph's `next` leaves out a task whose writes are saved, so a crash just after
+    `__start__` ran shows an empty `next` before any node ran. Only a finished run has no tasks.
+    """
+
     update_id: int | None
-    next: tuple[str, ...]
+    tasks: tuple[str, ...]
 
     @classmethod
     def from_snapshot(cls, snapshot: StateSnapshot) -> "ThreadView":
-        return cls(update_id=snapshot.values.get("update_id"), next=tuple(snapshot.next))
+        return cls(
+            update_id=snapshot.values.get("update_id"),
+            tasks=tuple(task.name for task in snapshot.tasks),
+        )
 
 
 def recover(head: InboxEntry, state: ThreadView | None) -> Decision:
     if state is None or state.update_id != head.update_id:
         return Start()
-    return Resume() if state.next else Complete()
+    return Resume() if state.tasks else Complete()
 
 
 def reply_sent(decision: Decision, state: ThreadView | None) -> bool:
     """True when the reply went out and only `commit` is left to run."""
-    return isinstance(decision, Resume) and state is not None and state.next == ("commit",)
+    return isinstance(decision, Resume) and state is not None and state.tasks == ("commit",)
 
 
 def reply_pending(decision: Decision, state: ThreadView | None) -> bool:
