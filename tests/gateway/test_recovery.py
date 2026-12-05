@@ -1,15 +1,20 @@
 import asyncio
 import multiprocessing
 import os
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
 import redis.asyncio as aioredis
+from langchain_core.runnables import RunnableConfig
+from langgraph.checkpoint.base import ChannelVersions, Checkpoint, CheckpointMetadata
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from sidis.crashpoints import ENV_VAR
+from sidis.crashpoints import ENV_VAR, FAIL_TURN_ENV_VAR
 from sidis.db.engine import make_engine
 from sidis.db.models import ConversationTurn, SentinelReview, TurnRole
 from sidis.gateway.inbox import Inbox, InboxEntry
@@ -23,11 +28,41 @@ from tests.graph.conftest import Harness, harness  # noqa: F401
 
 CRASH_EXIT = 137
 RECEIVED_AT = "2026-01-01T00:00:00+00:00"
+MAX_ATTEMPTS = 4
+AFTER_SEND_WRITES = "after_send_writes"
+
+
+def exit_after_send_writes(saver: AsyncPostgresSaver) -> None:
+    """Exit once `send`'s writes are saved and before the checkpoint after `send` is saved."""
+    saved = asyncio.Event()
+    put_writes, put = saver.aput_writes, saver.aput
+
+    async def aput_writes(
+        config: RunnableConfig, writes: Sequence[tuple[str, Any]], task_id: str, task_path: str = ""
+    ) -> None:
+        await put_writes(config, writes, task_id, task_path)
+        if any(channel == "delivered" for channel, _ in writes):
+            saved.set()
+
+    async def aput(
+        config: RunnableConfig,
+        checkpoint: Checkpoint,
+        metadata: CheckpointMetadata,
+        new_versions: ChannelVersions,
+    ) -> RunnableConfig:
+        if "delivered" in new_versions:
+            await saved.wait()
+            os._exit(CRASH_EXIT)
+        return await put(config, checkpoint, metadata, new_versions)
+
+    saver.aput_writes = aput_writes
+    saver.aput = aput
 
 
 def crash_turn(database_url: str, learner_key: str, update_id: int, point: str, sends: str) -> None:
     """Run one turn in this process until it exits at `point`, like the bot does."""
-    os.environ[ENV_VAR] = f"{point}:{update_id}"
+    if point != AFTER_SEND_WRITES:
+        os.environ[ENV_VAR] = f"{point}:{update_id}"
     out = open(sends, "a", buffering=1)
 
     async def deliver(key: str, text: str) -> bool:
@@ -37,6 +72,8 @@ def crash_turn(database_url: str, learner_key: str, update_id: int, point: str, 
     async def run() -> None:
         engine = make_engine(database_url)
         async with open_checkpointer(database_url) as saver:
+            if point == AFTER_SEND_WRITES:
+                exit_after_send_writes(saver)
             graph = build_graph(GraphDeps(async_sessionmaker(engine), deliver), saver)
             state = {"learner_key": learner_key, "update_id": update_id, "text": "hi"}
             config = {"configurable": {"thread_id": learner_key}}
@@ -54,6 +91,8 @@ class Row:
     update_id: int
     decision: Decision
     replies: int = 1
+    typing: bool = True
+    last_attempt: bool = False
 
 
 ROWS = [
@@ -62,14 +101,18 @@ ROWS = [
     Row("after_input_checkpoint", 2, Resume()),
     Row("mid_graph", 2, Resume()),
     Row("during_send", 2, Resume(), replies=2),
-    Row("after_send", 2, Resume()),
-    Row("after_commit_tx", 2, Resume()),
-    Row("before_inbox_ack", 2, Complete()),
+    Row(AFTER_SEND_WRITES, 2, Resume(), typing=False),
+    Row(AFTER_SEND_WRITES, 2, Resume(), typing=False, last_attempt=True),
+    Row("after_send", 2, Resume(), typing=False),
+    Row("after_send", 2, Resume(), typing=False, last_attempt=True),
+    Row("after_commit_tx", 2, Resume(), typing=False),
+    Row("before_inbox_ack", 2, Complete(), typing=False),
 ]
 GRAPH_CRASH_POINTS = (
     "after_input_checkpoint",
     "mid_graph",
     "during_send",
+    AFTER_SEND_WRITES,
     "after_send",
     "after_commit_tx",
 )
@@ -88,7 +131,11 @@ async def row_counts(sessions: async_sessionmaker) -> tuple[int, int, int]:
     return learner or 0, teacher or 0, reviews or 0
 
 
-@pytest.mark.parametrize("row", ROWS, ids=[f"{r.point}-turn{r.update_id}" for r in ROWS])
+def row_id(row: Row) -> str:
+    return f"{row.point}-turn{row.update_id}" + ("-last-attempt" if row.last_attempt else "")
+
+
+@pytest.mark.parametrize("row", ROWS, ids=[row_id(r) for r in ROWS])
 async def test_recovery_over_real_crash_snapshots(
     harness: Harness,  # noqa: F811
     redis_client: aioredis.Redis,
@@ -124,10 +171,18 @@ async def test_recovery_over_real_crash_snapshots(
 
     inbox = Inbox(redis_client, REDIS_PREFIX)
     await inbox.receive(learner_key, head)
-    await TurnRunner(harness.graph, inbox, no_typing, 4).recover_all()
+    for _ in range(MAX_ATTEMPTS if row.last_attempt else 0):
+        await inbox.begin_attempt(row.update_id)
+    typed: list[str] = []
+
+    async def typing(key: str) -> None:
+        typed.append(key)
+
+    await TurnRunner(harness.graph, inbox, typing, MAX_ATTEMPTS).recover_all()
 
     replies = len(harness.delivered) - replies_before + len(sends.read_text().splitlines())
     assert replies == row.replies
+    assert typed == ([learner_key] if row.typing else [])
     turns = row.update_id
     assert await row_counts(harness.sessions) == (turns, turns, turns)
     assert await inbox.learners() == []
@@ -137,3 +192,45 @@ async def test_recovery_over_real_crash_snapshots(
 
 def test_a_missing_thread_starts_the_turn() -> None:
     assert recover(InboxEntry(5, "hi", RECEIVED_AT), None) == Start()
+
+
+async def test_a_message_after_an_abandoned_turn_starts_its_own_turn(
+    harness: Harness,  # noqa: F811
+    redis_client: aioredis.Redis,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(FAIL_TURN_ENV_VAR, "4:99")
+    learner_key = harness.learner.learner_key
+    inbox = Inbox(redis_client, REDIS_PREFIX)
+    runner = TurnRunner(harness.graph, inbox, no_typing, MAX_ATTEMPTS)
+    await inbox.receive(learner_key, InboxEntry(4, "abandoned", RECEIVED_AT))
+    for _ in range(MAX_ATTEMPTS + 1):
+        await runner.recover_all()
+    assert await inbox.learners() == []
+
+    config = {"configurable": {"thread_id": learner_key}}
+    abandoned = ThreadView.from_snapshot(await harness.graph.aget_state(config))
+    assert (abandoned.update_id, abandoned.tasks) == (4, ("teacher",))
+    head = InboxEntry(5, "new", RECEIVED_AT)
+    assert recover(head, abandoned) == Start()
+
+    await inbox.receive(learner_key, head)
+    await runner.recover_all()
+    assert len(harness.delivered) == 1
+    assert await row_counts(harness.sessions) == (1, 1, 1)
+    assert await inbox.learners() == []
+    final = await harness.graph.aget_state(config)
+    assert final.values["update_id"] == 5
+    assert recover(head, ThreadView.from_snapshot(final)) == Complete()
+
+
+@pytest.mark.parametrize("crash_at", [None, "mid_graph:1"], ids=["unset", "set"])
+async def test_only_a_crash_run_wraps_the_saver(
+    database_url: str, monkeypatch: pytest.MonkeyPatch, crash_at: str | None
+) -> None:
+    if crash_at is None:
+        monkeypatch.delenv(ENV_VAR, raising=False)
+    else:
+        monkeypatch.setenv(ENV_VAR, crash_at)
+    async with open_checkpointer(database_url) as saver:
+        assert (type(saver) is AsyncPostgresSaver) is (crash_at is None)
