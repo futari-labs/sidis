@@ -3,20 +3,35 @@ from collections.abc import Mapping
 from functools import lru_cache
 
 from dotenv import dotenv_values
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from sidis.crashpoints import LIVE_RUN_ENV_VAR, TEST_ONLY_SETTINGS
+from sidis.db.session import Role, role_url
 
 
-class Settings(BaseSettings):
-    model_config = SettingsConfigDict(
-        env_file=".env", env_file_encoding="utf-8", extra="ignore", hide_input_in_errors=True
-    )
+class DatabaseSettings(BaseSettings):
+    """`database_url` is the owner connection: migrations, seeding and the base for role URLs."""
+
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    database_url: str = "postgresql+psycopg:///sidis"
+    tutor_database_url: str | None = Field(default=None, repr=False)
+    commit_database_url: str | None = Field(default=None, repr=False)
+    gateway_database_url: str | None = Field(default=None, repr=False)
+    checkpoint_database_url: str | None = Field(default=None, repr=False)
+    enrol_database_url: str | None = Field(default=None, repr=False)
+
+    def url_for(self, role: Role) -> str:
+        explicit = getattr(self, f"{role.name.lower()}_database_url", None)
+        return role_url(self.database_url, role, explicit)
+
+
+class Settings(DatabaseSettings):
+    model_config = SettingsConfigDict(hide_input_in_errors=True)
 
     telegram_bot_token: SecretStr
     telegram_api_base: str = "https://api.telegram.org"
-    database_url: str = "postgresql+psycopg:///sidis"
     redis_url: str = "redis://127.0.0.1:6379/0"
     redis_prefix: str = "sidis:"
     log_pepper: SecretStr
@@ -27,17 +42,12 @@ class Settings(BaseSettings):
 
     test_gateway_handle_as_tasks: bool = False
     test_gateway_handler_delay: float = 0.0
+    test_load_state_write: bool = False
 
 
 @lru_cache
 def get_settings() -> Settings:
     return Settings()  # type: ignore[call-arg]
-
-
-class DatabaseSettings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
-
-    database_url: str = "postgresql+psycopg:///sidis"
 
 
 def guard_test_only_settings(

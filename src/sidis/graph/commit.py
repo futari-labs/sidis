@@ -1,5 +1,6 @@
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from typing import Any
 
 from sqlalchemy import select
@@ -7,6 +8,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from sidis.db import keys
+from sidis.db.engine import make_sessions
 from sidis.db.models import (
     ConversationTurn,
     SentinelReview,
@@ -16,6 +18,8 @@ from sidis.db.models import (
     TurnStatus,
     TurnText,
 )
+from sidis.db.session import Role, commit_engine, verify_role
+from sidis.graph.deps import CommitNode
 from sidis.graph.state import TurnState
 
 
@@ -110,3 +114,16 @@ def make_commit(
         return {}
 
     return commit
+
+
+@asynccontextmanager
+async def open_commit(
+    database_url: str,
+) -> AsyncIterator[CommitNode]:
+    """The commit node on its own `sidis_commit` engine, the only one in the program."""
+    engine = commit_engine(database_url)
+    try:
+        await verify_role(engine, Role.COMMIT)
+        yield make_commit(make_sessions(engine))
+    finally:
+        await engine.dispose()

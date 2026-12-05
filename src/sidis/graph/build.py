@@ -7,7 +7,6 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.pregel import Pregel
 
 from sidis.crashpoints import crashpoint, hold_before_send
-from sidis.graph.commit import make_commit
 from sidis.graph.deps import GraphDeps
 from sidis.graph.load_state import make_load_state
 from sidis.graph.state import TurnState
@@ -57,7 +56,7 @@ def build_graph(
         crashpoint("mid_graph", state["update_id"])
         return stub_sentinel(state)
 
-    commit = make_commit(deps.sessions)
+    commit = deps.commit
 
     async def commit_node(state: TurnState) -> TurnState:
         crashpoint("after_send", state["update_id"])
@@ -67,7 +66,7 @@ def build_graph(
 
     nodes: dict[str, Any] = {
         "input_guard": input_guard,
-        "load_state": make_load_state(deps.sessions),
+        "load_state": make_load_state(deps.tutor_sessions, deps.probe_load_state_write),
         "teacher": stub_teacher,
         "sentinel": sentinel,
         "output_guard": make_output_guard(deps.reply_max_chars),

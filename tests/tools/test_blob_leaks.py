@@ -4,6 +4,7 @@ from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from sqlalchemy.ext.asyncio import AsyncEngine
 from tools.live.blobs import checkpoint_blob_leaks
 
+from sidis.db.session import Role, role_url
 from sidis.graph.checkpoint import open_checkpointer
 from tests.conftest import TEST_DB
 
@@ -23,7 +24,7 @@ INSERT_BLOB = (
 
 @pytest.fixture(autouse=True)
 async def checkpoint_tables(database_url: str, engine: AsyncEngine) -> None:
-    async with open_checkpointer(database_url):
+    async with open_checkpointer(role_url(database_url, Role.CHECKPOINT)):
         pass
 
 

@@ -4,19 +4,18 @@ import logging
 import os
 
 from sidis import __doc__ as _doc
-from sidis.admin.enrol import enrol_synthetic
+from sidis.admin.enrol import enrol_synthetic, open_enrol_sessions
 from sidis.config import DatabaseSettings
 from sidis.db.engine import make_engine, make_sessions
 from sidis.db.seed import seed_synthetic_chunk
+from sidis.db.session import Role
 
 
 async def _enrol_synthetic(count: int) -> None:
-    engine = make_engine(DatabaseSettings().database_url)
-    sessions = make_sessions(engine)
-    for _ in range(count):
-        enrolment = await enrol_synthetic(sessions)
-        print(f"{enrolment.learner_key} telegram_user_id={enrolment.telegram_user_id}")
-    await engine.dispose()
+    async with open_enrol_sessions(DatabaseSettings().url_for(Role.ENROL)) as sessions:
+        for _ in range(count):
+            enrolment = await enrol_synthetic(sessions)
+            print(f"{enrolment.learner_key} telegram_user_id={enrolment.telegram_user_id}")
 
 
 async def _seed_chunk() -> None:

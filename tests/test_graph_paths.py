@@ -92,12 +92,17 @@ def seeded_graph(
     return builder.compile()
 
 
+async def no_commit(state: TurnState) -> TurnState:
+    return {}
+
+
 async def no_delivery(learner_key: str, text: str) -> bool:
     return True
 
 
 def test_real_graph_has_no_path_violations() -> None:
-    graph = build_graph(GraphDeps(sessions=None, deliver=no_delivery))  # type: ignore[arg-type]
+    deps = GraphDeps(tutor_sessions=None, commit=no_commit, deliver=no_delivery)
+    graph = build_graph(deps)  # type: ignore[arg-type]
     assert path_violations(graph) == []
 
 
@@ -124,7 +129,8 @@ def test_seeded_bad_graphs_fail_the_check(name: str, graph_factory: Callable[[],
 
 
 def test_graph_sets_recursion_limit() -> None:
-    graph = build_graph(GraphDeps(sessions=None, deliver=no_delivery, recursion_limit=7))  # type: ignore[arg-type]
+    deps = GraphDeps(tutor_sessions=None, commit=no_commit, deliver=no_delivery, recursion_limit=7)
+    graph = build_graph(deps)  # type: ignore[arg-type]
     assert graph.config is not None
     assert graph.config["recursion_limit"] == 7
 
