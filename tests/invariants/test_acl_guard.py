@@ -48,6 +48,8 @@ CREATE FOREIGN DATA WRAPPER fdw;
 CREATE SERVER srv FOREIGN DATA WRAPPER fdw;
 CREATE FOREIGN TABLE app.ft (a int) SERVER srv;
 CREATE TABLE app.t2 (a int);
+CREATE TABLE app.parent (a int PRIMARY KEY);
+CREATE TABLE app.child (a int REFERENCES app.parent);
 CREATE FUNCTION app.trg() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END';
 CREATE TRIGGER tg BEFORE INSERT ON app.t FOR EACH ROW EXECUTE FUNCTION app.trg();
 CREATE FUNCTION app.dfn() RETURNS int LANGUAGE sql SECURITY DEFINER AS 'SELECT 1';
@@ -112,6 +114,7 @@ LEAKS: dict[str, tuple[str, str]] = {
         "{D}",
         "CREATE FUNCTION app.d() RETURNS int LANGUAGE sql SECURITY DEFINER AS 'SELECT 1'",
     ),
+    "disable_foreign_key_triggers": ("{D}", "ALTER TABLE app.child DISABLE TRIGGER ALL"),
     "second_run_role": ("{D}", "ALTER ROLE {O} CONNECTION LIMIT 7"),
     "grantor_only": ("{D}", "ALTER TABLE app.t2 OWNER TO {W}"),
     "template_database_privilege": ("{D}", "GRANT CREATE ON DATABASE {T} TO {R}"),

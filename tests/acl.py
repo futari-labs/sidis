@@ -11,7 +11,8 @@ the session ends, so a kind of change these rows do not name still fails the sui
 - per watched database (`postgres`, the test database, every other database a role may connect
   to): the ACL of every object of every kind that names a role as grantee or grantor, that a role
   owns, or that is granted to PUBLIC, with grant options and grantor; the objects a role owns;
-  default privileges with or without a schema; every SECURITY DEFINER function.
+  default privileges with or without a schema; every SECURITY DEFINER function; and how many
+  triggers of each table are enabled, which a dump does not print for foreign-key triggers.
 
 The template (`template1`) is read only at module boundaries and at the end, for a few
 milliseconds under `TEMPLATE_LOCK`, because a connection to it blocks `CREATE DATABASE`. It must
@@ -215,6 +216,9 @@ DATABASE_SQL = (
 UNION ALL
 SELECT 'security definer', p.oid::regprocedure::text, p.proowner::regrole::text, '', ''
 FROM pg_proc p WHERE p.prosecdef
+UNION ALL
+SELECT 'trigger state', t.tgrelid::regclass::text, t.tgenabled::text, count(*)::text, ''
+FROM pg_trigger t GROUP BY t.tgrelid, t.tgenabled
 ORDER BY 1, 2, 3, 4, 5"""
 )
 
