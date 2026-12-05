@@ -13,6 +13,7 @@ from sidis.gateway.recovery import (
     reply_pending,
     reply_sent,
 )
+from sidis.observability import learner_scope, turn_metadata
 
 log = logging.getLogger(__name__)
 
@@ -31,7 +32,10 @@ class TurnRunner:
         self._max_attempts = max_attempts
 
     async def run(self, learner_key: str, entry: InboxEntry, origin: str = "worker") -> None:
-        config = {"configurable": {"thread_id": learner_key}}
+        config = {
+            "configurable": {"thread_id": learner_key},
+            "metadata": turn_metadata(learner_key, entry.update_id),
+        }
         view = ThreadView.from_snapshot(await self._graph.aget_state(config))
         decision = recover(entry, view)
         attempt = await self._inbox.attempts(entry.update_id)
@@ -51,16 +55,20 @@ class TurnRunner:
                 if isinstance(decision, Resume)
                 else {"learner_key": learner_key, "update_id": entry.update_id, "text": entry.text}
             )
-            async for mode, chunk in self._graph.astream(
-                graph_input, config, stream_mode=["updates", "tasks"], durability="sync"
-            ):
-                if mode == "tasks" and "result" not in chunk:
-                    turn_fault(entry.update_id, attempt, chunk["name"])
-                elif mode == "updates":
-                    for node in chunk:
-                        log.info(
-                            "node=%s learner=%s update_id=%s", node, learner_key, entry.update_id
-                        )
+            with learner_scope(learner_key):
+                async for mode, chunk in self._graph.astream(
+                    graph_input, config, stream_mode=["updates", "tasks"], durability="sync"
+                ):
+                    if mode == "tasks" and "result" not in chunk:
+                        turn_fault(entry.update_id, attempt, chunk["name"])
+                    elif mode == "updates":
+                        for node in chunk:
+                            log.info(
+                                "node=%s learner=%s update_id=%s",
+                                node,
+                                learner_key,
+                                entry.update_id,
+                            )
         crashpoint("before_inbox_ack", entry.update_id)
         await self._inbox.ack(learner_key, entry.update_id)
 

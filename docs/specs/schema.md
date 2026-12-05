@@ -112,14 +112,14 @@ Raw conversation index; exclude noninstructional exposure
 | turn_id | UUID, PK | Stable message identifier |
 | session_id, chunk_id | FKs | Links message to session and chunk |
 | role | ENUM | LEARNER / TEACHER / SYSTEM |
-| turn_status | ENUM | DRAFT / DELIVERED / REJECTED *(added)* |
+| turn_status | ENUM | DRAFT / DELIVERED / REJECTED / UNDELIVERED *(added)* |
 | turn_category | ENUM | DIAGNOSTIC / INSTRUCTIONAL_GUIDANCE / EVALUATION / SOCIAL_RAPPORT / ADMIN / TECHNICAL / SECURITY |
 | guidance_strategy | VARCHAR(60) NULL | Hint, prompt, explanation, feedback, etc. |
 | pedagogically_relevant | BOOLEAN | True only when included in scaffold-exposure coding |
 | content_ref | VARCHAR(255) | Pointer to protected raw conversation, not unrestricted text |
 | created_at | TIMESTAMP | Turn timing |
 
-Learner turns are DELIVERED on receipt. Teacher drafts start as DRAFT and become DELIVERED or REJECTED after the Sentinel and output guard.
+Learner turns are DELIVERED on receipt. Teacher drafts start as DRAFT and become DELIVERED or REJECTED after the Sentinel and output guard. UNDELIVERED is a teacher reply that passed the output guard but that Telegram never received, for example because the learner's identity was revoked mid-turn or the learner blocked the bot.
 
 ### CompetenceEvidence
 
@@ -245,7 +245,7 @@ Linked evidence example: EV-0042 scores a rubric-based Bernoulli explanation as 
 - Instructional COMPLETED must not automatically change learner_state to DEMONSTRATED.
 - AffectiveCue expires at session end; previous cues cannot automatically persist to future sessions.
 - SOCIAL_RAPPORT and noninstructional turns must be excluded from pedagogically relevant scaffolding-exposure counts.
-- Only DELIVERED turns may have pedagogically_relevant = true; DRAFT and REJECTED turns never count toward exposure.
+- Only DELIVERED turns may have pedagogically_relevant = true; DRAFT, REJECTED and UNDELIVERED turns never count toward exposure.
 - SentinelReview.revision_number must not exceed the configured revision limit (2).
 - No Telegram user ID appears outside IdentityMap.
 - Learners without active consent are not served, and their withdrawal is honoured from withdrawn_at.

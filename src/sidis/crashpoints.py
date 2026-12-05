@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 from typing import Literal, get_args
@@ -62,11 +63,22 @@ def turn_fault(update_id: int, attempt: int, node: str) -> None:
         raise RuntimeError("injected turn fault")
 
 
+HOLD_SEND_ENV_VAR = "TEST_HOLD_BEFORE_SEND"
+
+
+async def hold_before_send() -> None:
+    """Test-only: wait this many seconds before `send` delivers. Off unless set."""
+    seconds = os.environ.get(HOLD_SEND_ENV_VAR)
+    if seconds:
+        await asyncio.sleep(float(seconds))
+
+
 LIVE_RUN_ENV_VAR = "SIDIS_LIVE_RUN"
 TEST_ONLY_SETTINGS: tuple[str, ...] = (
     ENV_VAR,
     FAULT_ENV_VAR,
     FAIL_TURN_ENV_VAR,
+    HOLD_SEND_ENV_VAR,
     "TEST_GATEWAY_HANDLE_AS_TASKS",
     "TEST_GATEWAY_HANDLER_DELAY",
 )
