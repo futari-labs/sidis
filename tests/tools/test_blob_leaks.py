@@ -1,7 +1,9 @@
+import ormsgpack
 import psycopg
 import pytest
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from sqlalchemy.ext.asyncio import AsyncEngine
+from tools.live import blobs
 from tools.live.blobs import checkpoint_blob_leaks
 
 from sidis.db.session import Role, role_url
@@ -64,3 +66,18 @@ async def test_undecodable_blob_falls_back_to_raw_bytes(engine: AsyncEngine) -> 
     with psycopg.connect(f"dbname={TEST_DB}", autocommit=True) as conn:
         conn.execute(INSERT_WRITE, ("nonsense", f"xx{TG_ID}xx".encode()))
     assert len(scan()) == 1
+
+
+async def test_undecodable_blob_with_a_msgpack_integer_is_reported(engine: AsyncEngine) -> None:
+    with psycopg.connect(f"dbname={TEST_DB}", autocommit=True) as conn:
+        conn.execute(INSERT_WRITE, ("unknown", ormsgpack.packb({"chat_id": TG_ID})))
+    assert len(scan()) == 1
+
+
+async def test_control_without_the_msgpack_fallback_misses_the_same_plant(
+    engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(blobs, "msgpack_int_patterns", lambda tg_id: [])
+    with psycopg.connect(f"dbname={TEST_DB}", autocommit=True) as conn:
+        conn.execute(INSERT_WRITE, ("unknown", ormsgpack.packb({"chat_id": TG_ID})))
+    assert scan() == []

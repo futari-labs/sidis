@@ -1,0 +1,12 @@
+[importlinter]
+root_packages =
+    sidis
+
+[importlinter:contract:examiner-isolation]
+name = Teacher and Sentinel never import the Examiner
+type = forbidden
+source_modules =
+    sidis.teacher
+    sidis.sentinel
+forbidden_modules =
+    sidis.examiner
