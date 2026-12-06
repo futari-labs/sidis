@@ -31,6 +31,10 @@ log = logging.getLogger(__name__)
 # LangGraph adds this key, not a node, to an update replayed from a task's saved writes.
 CACHED_UPDATE_KEY = "__metadata__"
 
+# A turn whose reply went out may still run `commit` this many attempts past the cap. A fault that
+# kills the process inside `commit` on every start then cannot keep the bot from polling.
+COMMIT_EXTRA_ATTEMPTS = 3
+
 
 def sentinel_escalation(values: TurnState) -> EscalationProposal | None:
     """The Sentinel escalation of the turn in `values`, proposed by `escalate` or not yet.
@@ -156,7 +160,10 @@ class TurnRunner:
                 learner_key,
                 entry.update_id,
             )
-        await self._inbox.abandon(learner_key, entry)
+        if committed:
+            await self._inbox.ack(learner_key, entry.update_id)
+        else:
+            await self._inbox.abandon(learner_key, entry)
 
     def _undelivered_reply(
         self, learner_key: str, entry: InboxEntry, distress: bool, values: TurnState
@@ -182,11 +189,33 @@ class TurnRunner:
             if entry is None:
                 continue
             try:
-                if await self._inbox.attempts(entry.update_id) >= self._max_attempts:
+                attempts = await self._inbox.attempts(entry.update_id)
+                if attempts >= self._max_attempts:
                     config = {"configurable": {"thread_id": learner_key}}
-                    view = ThreadView.from_snapshot(await self._graph.aget_state(config))
+                    snapshot = await self._graph.aget_state(config)
+                    view = ThreadView.from_snapshot(snapshot)
                     if not reply_sent(recover(entry, view), view):
                         await self.abandon(learner_key, entry)
+                        continue
+                    if attempts >= self._max_attempts + COMMIT_EXTRA_ATTEMPTS:
+                        if is_distress(entry.text) or sentinel_escalation(snapshot.values):
+                            # The worker's abandon retries the commit with backoff. Acking would
+                            # lose the escalation.
+                            log.error(
+                                "escalation pending, commit left to the worker "
+                                "learner=%s update_id=%s attempts=%s",
+                                learner_key,
+                                entry.update_id,
+                                attempts,
+                            )
+                            continue
+                        log.error(
+                            "commit abandoned after reply sent learner=%s update_id=%s attempts=%s",
+                            learner_key,
+                            entry.update_id,
+                            attempts,
+                        )
+                        await self._inbox.ack(learner_key, entry.update_id)
                         continue
                 await self._inbox.begin_attempt(entry.update_id)
                 await self.run(learner_key, entry, origin="startup")

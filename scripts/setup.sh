@@ -63,25 +63,62 @@ ensure_service() {
     fi
 }
 
-enable_running_aof() {
-    local cli state
-    cli="$(command -v redis-cli || echo "$prefix/bin/redis-cli")"
-    [[ -x "$cli" ]] || return 0
-    "$cli" -p "$redis_port" ping >/dev/null 2>&1 || return 0
-    [[ "$("$cli" -p "$redis_port" CONFIG GET appendonly | sed -n 2p)" == "no" ]] || return 0
-    "$cli" -p "$redis_port" CONFIG SET appendonly yes >/dev/null
+wait_for_aof_rewrite() {
+    local cli="$1" state
     for _ in $(seq 1 120); do
         state="$("$cli" -p "$redis_port" INFO persistence | tr -d '\r')"
         if grep -q '^aof_enabled:1$' <<<"$state" && grep -q '^aof_rewrite_in_progress:0$' <<<"$state" \
             && grep -q '^aof_rewrite_scheduled:0$' <<<"$state" \
             && grep -q '^aof_last_bgrewrite_status:ok$' <<<"$state"; then
-            changed "switched running redis to appendonly yes so its data survives the restart"
             return 0
         fi
         sleep 1
     done
-    echo "Redis did not finish its AOF rewrite; not restarting it" >&2
+    return 1
+}
+
+# A stopped Redis with an RDB snapshot and no AOF would start from the sidis config with an empty
+# AOF and ignore the snapshot. Load the snapshot once with appendonly off, switch it live, stop it.
+start_stopped_redis_with_data() {
+    local cli="$1" server
+    [[ -s "$redis_dir/dump.rdb" ]] || return 1
+    compgen -G "$redis_dir/appendonlydir/*.manifest" >/dev/null && return 1
+    server="$(command -v redis-server || echo "$prefix/bin/redis-server")"
+    [[ -x "$server" ]] || { echo "redis-server not found; cannot keep $redis_dir/dump.rdb" >&2; exit 1; }
+    "$server" --port "$redis_port" --bind 127.0.0.1 --dir "$redis_dir" --appendonly no \
+        --save "" --daemonize yes >/dev/null
+    for _ in $(seq 1 30); do
+        "$cli" -p "$redis_port" ping >/dev/null 2>&1 && return 0
+        sleep 1
+    done
+    echo "Redis did not start to load $redis_dir/dump.rdb" >&2
     exit 1
+}
+
+enable_running_aof() {
+    local cli temporary=0
+    cli="$(command -v redis-cli || echo "$prefix/bin/redis-cli")"
+    [[ -x "$cli" ]] || return 0
+    if ! "$cli" -p "$redis_port" ping >/dev/null 2>&1; then
+        start_stopped_redis_with_data "$cli" || return 0
+        temporary=1
+    fi
+    [[ "$("$cli" -p "$redis_port" CONFIG GET appendonly | sed -n 2p)" == "no" ]] || return 0
+    "$cli" -p "$redis_port" CONFIG SET appendonly yes >/dev/null
+    if ! wait_for_aof_rewrite "$cli"; then
+        echo "Redis did not finish its AOF rewrite; not restarting it" >&2
+        exit 1
+    fi
+    if [[ "$temporary" == "1" ]]; then
+        "$cli" -p "$redis_port" SHUTDOWN >/dev/null 2>&1 || true
+        for _ in $(seq 1 30); do
+            "$cli" -p "$redis_port" ping >/dev/null 2>&1 || break
+            sleep 1
+        done
+        changed "loaded the stopped redis's dump.rdb into an append-only file so its data survives"
+    else
+        changed "switched running redis to appendonly yes so its data survives the restart"
+    fi
 }
 
 install_redis_conf() {

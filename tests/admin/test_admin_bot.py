@@ -360,6 +360,7 @@ def app_settings(
 async def test_run_starts_the_admin_bot_and_still_closes_workers_when_its_shutdown_fails(
     monkeypatch: pytest.MonkeyPatch, database_url: str, sessions: async_sessionmaker
 ) -> None:
+    monkeypatch.delenv("SIDIS_TEST_MARKERS")
     await seed_escalations(sessions)
     fake = FakeTelegram()
     await fake.start()
