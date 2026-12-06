@@ -1,0 +1,17 @@
+# USD per million tokens, first-party Anthropic API. Versioned file: change it in a PR, never at
+# runtime. Point ANTHROPIC_PRICE_TABLE at another file to override without a code change.
+# Source: the claude-api skill's model table, cached 2026-11-03. Not re-checked against the live
+# pricing page. Check https://platform.claude.com/docs/en/about-claude/pricing before relying on it.
+version = "2026-11-03"
+
+[models.claude-sonnet-5-5]
+input = "2.00"
+output = "10.00"
+
+# Haiku 5.5 prices change for prompts above 100K tokens.
+[models.claude-haiku-5-5]
+input = "0.10"
+output = "0.50"
+long_prompt_tokens = 100000
+long_input = "0.50"
+long_output = "2.50"

@@ -1,6 +1,7 @@
 import os
 from collections.abc import Mapping
 from functools import lru_cache
+from pathlib import Path
 from typing import Annotated
 
 from dotenv import dotenv_values
@@ -46,6 +47,21 @@ class DatabaseSettings(BaseSettings):
     def url_for(self, role: Role) -> str:
         explicit = getattr(self, f"{role.name.lower()}_database_url", None)
         return role_url(self.database_url, role, explicit)
+
+
+class AnthropicSettings(BaseSettings):
+    """The Anthropic key comes from `.env` only. Errors never echo the input."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env", env_file_encoding="utf-8", extra="ignore", hide_input_in_errors=True
+    )
+
+    anthropic_api_key: SecretStr | None = None
+    anthropic_teacher_model: str = "claude-sonnet-5-5"
+    anthropic_guard_model: str = "claude-haiku-5-5"
+    anthropic_max_output_tokens: PositiveInt = 2048
+    anthropic_timeout_seconds: float = Field(default=60.0, gt=0)
+    anthropic_price_table: Path | None = None
 
 
 class Settings(DatabaseSettings):
