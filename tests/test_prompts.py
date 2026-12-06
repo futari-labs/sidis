@@ -1,5 +1,6 @@
 import ast
 import hashlib
+import logging
 import os
 import re
 import shutil
@@ -176,7 +177,11 @@ def test_fixed_reply_front_matter(tmp_path: Path, flag: str, expected: bool) -> 
         "---\napproved: maybe\n---\nbody\n",
         "---\nother: true\n---\nbody\n",
         "---\napproved: true\nbody never closes\n",
+        "---\napproved: false\napproved: true\n---\nbody\n",
+        "---\napproved: true\n---\n",
+        "---\napproved: true\n---\n \n\n",
     ],
+    ids=["none", "maybe", "no-key", "unclosed", "duplicate-key", "empty-body", "blank-body"],
 )
 def test_fixed_reply_bad_front_matter_is_an_error(tmp_path: Path, content: str) -> None:
     (tmp_path / "fixed").mkdir()
@@ -185,6 +190,34 @@ def test_fixed_reply_bad_front_matter_is_an_error(tmp_path: Path, content: str) 
         load_fixed_reply("demo", tmp_path)
     with pytest.raises(PromptError):
         check_prompts(tmp_path)
+
+
+def test_startup_logs_the_prompts_folder_and_each_file_hash(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.delenv(prompts.PROMPTS_DIR_ENV, raising=False)
+    caplog.set_level(logging.INFO, logger="sidis.prompts")
+    prompts.startup_check()
+    lines = [r.getMessage() for r in caplog.records]
+    assert f"prompts folder={REAL_PROMPTS}" in lines
+    for path in (p for p in REAL_PROMPTS.rglob("*") if p.is_file()):
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        assert f"prompt file={path.relative_to(REAL_PROMPTS).as_posix()} sha256={digest}" in lines
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_startup_logs_an_override_at_warning(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tmp_path: Path
+) -> None:
+    shutil.copytree(REAL_PROMPTS, tmp_path / "prompts")
+    monkeypatch.setenv(prompts.PROMPTS_DIR_ENV, str(tmp_path / "prompts"))
+    caplog.set_level(logging.INFO, logger="sidis.prompts")
+    prompts.startup_check()
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert warnings == [
+        f"prompts folder overridden by {prompts.PROMPTS_DIR_ENV}, using {tmp_path / 'prompts'}"
+    ]
+    assert f"prompts folder={tmp_path / 'prompts'}" in [r.getMessage() for r in caplog.records]
 
 
 PATH_WRITE_METHODS = {"write_text", "write_bytes", "touch", "unlink", "mkdir", "rmdir", "chmod"}

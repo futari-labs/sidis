@@ -17,7 +17,7 @@ scripts/setup.sh
 The script is safe to rerun. Each step prints `ok` or `changed`, and the last line says `no changes` when nothing changed. It does this, in order:
 
 1. Installs `postgresql@17`, `pgvector` and `redis` with Homebrew.
-2. If Redis is already running with `appendonly no`, runs `CONFIG SET appendonly yes` and waits for the AOF rewrite, so keys already in memory survive the restart. Then renders `ops/redis/sidis.conf` to the Homebrew Redis config (`$(brew --prefix)/etc/redis.conf`) and keeps the stock file once as `redis.conf.stock`. It creates the data directory with mode `0700`. It restarts Redis when the config changed.
+2. If Redis is already running with `appendonly no`, runs `CONFIG SET appendonly yes` and waits for the AOF rewrite, so keys already in memory survive the restart. If Redis is stopped and its data directory holds a non-empty `dump.rdb` and no append-only file, it starts a private `redis-server` on `127.0.0.1` with `appendonly no` to load that snapshot, switches it to `appendonly yes` the same way, and stops it. Without this step the first start with the sidis config would ignore the snapshot and begin empty. Then renders `ops/redis/sidis.conf` to the Homebrew Redis config (`$(brew --prefix)/etc/redis.conf`) and keeps the stock file once as `redis.conf.stock`. It creates the data directory with mode `0700`. It restarts Redis when the config changed.
 3. Starts Redis and `postgresql@17` with `brew services`.
 4. Creates the database `sidis` (override with `SIDIS_DB_NAME`).
 5. Runs `uv sync --locked` and `alembic upgrade head`. The first migration creates the `identity`, `raw` and `langgraph` schemas, and migrations `0004` and `0005` create the seven database roles below.
@@ -76,6 +76,12 @@ Do the same for `TUTOR_`, `GATEWAY_`, `CHECKPOINT_` and `ENROL_DATABASE_URL`. `s
 ### Known gap: pgvector
 
 `setup.sh` installs `pgvector` but does not run `CREATE EXTENSION vector`. The package is not visible to the local `postgresql@17`, and no migration uses it yet. PR 17 must fix the install and create the extension.
+
+### Prompts
+
+The bot reads prompts and fixed replies from the `prompts/` folder next to `src/` in the checkout. `uv sync` installs sidis as an editable package, so that path is right on the Mac mini. A wheel install would put the package elsewhere, and the bot then stops at startup with `prompts folder not found`. That fails safe, so run sidis from the checkout and do not install a wheel.
+
+At startup the bot checks the prompts. It then logs the resolved folder and the sha256 of every file under it, one `INFO` line each (`prompts folder=...`, `prompt file=... sha256=...`). Compare those hashes with `shasum -a 256 prompts/**/*.md` to see which text a run used. `SIDIS_PROMPTS_DIR` points the bot at another folder, for tests only. When it is set, the bot logs `prompts folder overridden by SIDIS_PROMPTS_DIR` at `WARNING`. A fixed reply with a duplicate front-matter key or an empty body fails the check, and the bot does not start.
 
 ## Deploy an update
 

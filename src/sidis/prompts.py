@@ -92,6 +92,8 @@ def split_front_matter(text: str, path: Path) -> tuple[dict[str, str], str]:
         key, sep, value = line.partition(":")
         if not sep or not key.strip():
             raise PromptError(f"{path}:{number}: bad front matter line")
+        if key.strip() in fields:
+            raise PromptError(f"{path}:{number}: duplicate front matter key {key.strip()!r}")
         fields[key.strip()] = value.strip()
     return fields, "\n".join(lines[end + 1 :]).strip()
 
@@ -101,6 +103,8 @@ def parse_fixed_reply(name: str, text: str, digest: str, path: Path) -> FixedRep
     approved = fields.get("approved")
     if approved not in ("true", "false"):
         raise PromptError(f"{path}:2: front matter needs approved: true or approved: false")
+    if not body:
+        raise PromptError(f"{path}: fixed reply has an empty body")
     return FixedReply(name, body, approved == "true", digest)
 
 
@@ -144,10 +148,25 @@ def check_prompts(root: Path | None = None) -> None:
         load_fixed_reply(fixed.stem, root)
 
 
+def log_loaded_prompts(root: Path) -> None:
+    """Record which prompt text this process runs: the folder, and each file's sha256."""
+    override = os.environ.get(PROMPTS_DIR_ENV)
+    if override:
+        log.warning("prompts folder overridden by %s, using %s", PROMPTS_DIR_ENV, root)
+    log.info("prompts folder=%s", root)
+    for path in sorted(p for p in root.rglob("*") if p.is_file()):
+        log.info(
+            "prompt file=%s sha256=%s",
+            path.relative_to(root).as_posix(),
+            hashlib.sha256(path.read_bytes()).hexdigest(),
+        )
+
+
 def startup_check() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     try:
         check_prompts()
+        log_loaded_prompts(prompts_dir())
     except PromptError as exc:
         log.error("refusing to start, prompts check failed:\n%s", exc)
         sys.exit(1)
