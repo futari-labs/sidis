@@ -119,3 +119,12 @@ To stop the bot: `launchctl bootout gui/$(id -u)/dev.sidis`.
 | `SIDIS_SKIP_BREW=1` | install packages and manage services |
 
 `scripts/render_plist.sh LABEL OUT [KEY=VALUE ...]` renders the plist template with extra environment variables. Use it to point a test label at the fake Telegram server.
+
+`uv run pytest` and the live scenarios (`tools/live/`) use the Redis at `SIDIS_LIVE_REDIS_URL`, default `redis://127.0.0.1:6379/0`. To keep test keys out of the shared Redis, start a private one and point the variable at it:
+
+```
+redis-server --port 63171 --save '' --daemonize yes
+SIDIS_LIVE_REDIS_URL=redis://127.0.0.1:63171/0 uv run pytest -q
+```
+
+Postgres follows the libpq variables `PGHOST` and `PGPORT`, so a private cluster works the same way.
