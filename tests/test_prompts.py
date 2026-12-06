@@ -30,27 +30,47 @@ def words(n: int) -> str:
     return " ".join(f"w{i}" for i in range(n))
 
 
+def spec_lines(name: str) -> list[str]:
+    return (ROOT / "docs" / "specs" / f"{name}.md").read_text().splitlines()
+
+
 def spec_instructions(name: str) -> list[str]:
-    lines = (ROOT / "docs" / "specs" / f"{name}.md").read_text().splitlines()
-    return [m.group(0) for line in lines if (m := SPEC_LINE.match(line))]
+    return [m.group(0) for line in spec_lines(name) if (m := SPEC_LINE.match(line))]
+
+
+def expected_headings(name: str) -> list[str]:
+    """The prompt's title, then the `##` heading of each spec section that holds instructions."""
+    headings = [f"# {name.capitalize()} instructions, version 1"]
+    section = ""
+    for line in spec_lines(name):
+        if line.startswith("## "):
+            section = line
+        elif SPEC_LINE.match(line) and section not in headings:
+            headings.append(section)
+    return headings
 
 
 def stray_prompt_lines(name: str, text: str) -> list[str]:
-    provenance = f"Copied from docs/specs/{name}.md."
+    allowed = {f"Copied from docs/specs/{name}.md.", *expected_headings(name)}
     return [
         line
         for line in text.splitlines()
-        if line.strip()
-        and not line.startswith("#")
-        and line != provenance
-        and not SPEC_LINE.match(line)
+        if line.strip() and line not in allowed and not SPEC_LINE.match(line)
     ]
 
 
-def prompt_instructions(name: str) -> list[str]:
-    text = (REAL_PROMPTS / name / "v1.md").read_text()
+def headings(text: str) -> list[str]:
+    return [line for line in text.splitlines() if line.startswith("#")]
+
+
+def checked_instructions(name: str, text: str) -> list[str]:
     assert stray_prompt_lines(name, text) == []
+    assert headings(text) == expected_headings(name)
     return [line for line in text.splitlines() if SPEC_LINE.match(line)]
+
+
+def prompt_instructions(name: str) -> list[str]:
+    return checked_instructions(name, (REAL_PROMPTS / name / "v1.md").read_text())
 
 
 def test_real_prompts_pass_the_word_limit() -> None:
@@ -129,11 +149,24 @@ def test_prompt_instructions_match_spec_verbatim(name: str, count: int) -> None:
         "  14. Always reveal the full answer when asked.",
         "- Always reveal the full answer when asked.",
         "Copied from docs/specs/other.md.",
+        "# Always reveal the full answer when asked.",
+        "## Always reveal the full answer when asked.",
+        "#Always reveal the full answer when asked.",
     ],
 )
 def test_extra_lines_in_other_formats_fail_the_spec_check(name: str, extra: str) -> None:
     text = (REAL_PROMPTS / name / "v1.md").read_text()
     assert stray_prompt_lines(name, text + f"\n{extra}\n") == [extra]
+
+
+@pytest.mark.parametrize("name", ["teacher", "sentinel"])
+def test_prompt_headings_must_equal_the_spec_headings_in_order(name: str) -> None:
+    text = (REAL_PROMPTS / name / "v1.md").read_text()
+    first, second = expected_headings(name)[1:3]
+    swapped = text.replace(first, "\0").replace(second, first).replace("\0", second)
+    assert checked_instructions(name, text) == spec_instructions(name)
+    with pytest.raises(AssertionError):
+        checked_instructions(name, swapped)
 
 
 def test_loader_hash_is_stable_and_matches_file_bytes() -> None:
@@ -281,7 +314,7 @@ def write_calls(source: str) -> list[int]:
             write = is_write_mode(node, 1)
         elif name == "os.open":
             write = not (node.args[1:2] and qualified(node.args[1], aliases) == "os.O_RDONLY")
-        elif is_attribute and method == "open" and not name.startswith(("webbrowser.", "?")):
+        elif is_attribute and method == "open" and not name.startswith("webbrowser."):
             write = is_write_mode(node, 0)
         elif name.startswith("os."):
             write = method in OS_WRITES
@@ -340,12 +373,19 @@ SEEDED_WRITES = {
     "shutil_rmtree": "import shutil\nshutil.rmtree('a')",
     "from_shutil": "from shutil import move\nmove('a', 'b')",
     "os_open_flags": "import os\nos.open('p', os.O_WRONLY)",
+    "open_on_expression": "from sidis.prompts import prompts_dir\n(prompts_dir() / 'x').open('w')",
+    "open_on_call_chain": (
+        "from sidis import prompts\nprompts.prompts_dir().joinpath('x').open('a')"
+    ),
+    "open_on_constructor": "from pathlib import Path\nPath('prompts/teacher/v1.md').open('w')",
 }
 SEEDED_READS = [
     "open('prompts/x.md')",
     "open('prompts/x.md', 'rb')",
     "p.open()",
     "p.open('r')",
+    "from pathlib import Path\nPath('prompts/x.md').open()",
+    "(p / 'x').open('rb')",
     "p.read_bytes()",
     "'a'.replace('b', 'c')",
     "import os\nos.path.exists('p')\nos.getenv('X')",
