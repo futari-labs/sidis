@@ -435,19 +435,28 @@ def test_downgrade_to_0001_keeps_the_slice_tables() -> None:
         dbenv.drop_database(name)
 
 
-def only_new_tables(
+def all_but_checkpointer(
     obj: Any, name: str | None, type_: str, reflected: bool, compare_to: Any
 ) -> bool:
-    table = name if type_ == "table" else obj.table.name
-    return table in NEW_TABLES
+    schema = obj.schema if type_ == "table" else obj.table.schema
+    return schema != "langgraph"
 
 
-def test_new_models_match_the_migrated_database(database_url: str) -> None:
+def test_every_model_table_matches_the_migrated_database(database_url: str) -> None:
     engine = create_engine(database_url)
     try:
+        inspector = inspect(engine)
+        for table in Base.metadata.tables.values():
+            assert inspector.has_table(table.name, schema=table.schema), table.fullname
         with engine.connect() as conn:
             context = MigrationContext.configure(
-                conn, opts={"include_schemas": True, "include_object": only_new_tables}
+                conn,
+                opts={
+                    "include_schemas": True,
+                    "include_object": all_but_checkpointer,
+                    "compare_type": True,
+                    "compare_server_default": True,
+                },
             )
             assert compare_metadata(context, Base.metadata) == []
     finally:

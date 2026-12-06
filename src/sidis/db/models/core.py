@@ -73,7 +73,7 @@ class IdentityMap(Base):
     __tablename__ = "identity_map"
     __table_args__ = {"schema": "identity"}
 
-    telegram_user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    telegram_user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
     learner_key: Mapped[str] = mapped_column(
         String(64), ForeignKey("learner.learner_key"), unique=True
     )
@@ -140,7 +140,9 @@ class ConversationTurn(Base):
     turn_status: Mapped[TurnStatus] = mapped_column(pg_enum(TurnStatus, "turn_status"))
     turn_category: Mapped[TurnCategory] = mapped_column(pg_enum(TurnCategory, "turn_category"))
     guidance_strategy: Mapped[str | None] = mapped_column(String(60))
-    pedagogically_relevant: Mapped[bool] = mapped_column(Boolean, default=False)
+    pedagogically_relevant: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false"
+    )
     content_ref: Mapped[str] = mapped_column(String(255))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

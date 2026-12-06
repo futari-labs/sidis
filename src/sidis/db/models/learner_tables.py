@@ -36,6 +36,8 @@ from .enums import (
 )
 
 LEVEL_RANGE = "competence_level BETWEEN 0 AND 3"
+# Every character `str.isspace` accepts, so this CHECK and `transition_is_traceable` agree.
+WHITESPACE = r"\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000"
 NOT_ASSESSED_HAS_NO_LEVEL = "competence_status <> 'NOT_ASSESSED' OR competence_level IS NULL"
 
 
@@ -117,7 +119,9 @@ class LearnerChunkState(Base):
     competence_status: Mapped[CompetenceStatus] = mapped_column(
         pg_enum(CompetenceStatus, "competence_status")
     )
-    evaluation_completed: Mapped[bool] = mapped_column(Boolean, default=False)
+    evaluation_completed: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false"
+    )
     scaffolding_need_type: Mapped[ScaffoldingNeedType] = mapped_column(
         pg_enum(ScaffoldingNeedType, "scaffolding_need_type")
     )
@@ -128,7 +132,7 @@ class LearnerChunkState(Base):
         Uuid, ForeignKey("competence_evidence.evidence_id")
     )
     updated_at: Mapped[datetime] = now_column()
-    version: Mapped[int] = mapped_column(Integer, default=1)
+    version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
 
 
 class AffectiveCue(Base):
@@ -146,7 +150,7 @@ class AffectiveCue(Base):
 class StateTransitionAudit(Base):
     __tablename__ = "state_transition_audit"
     __table_args__ = (
-        CheckConstraint("length(btrim(reason)) > 0", name="ck_audit_reason_not_blank"),
+        CheckConstraint(f"reason ~ '[^{WHITESPACE}]'", name="ck_audit_reason_not_blank"),
     )
 
     transition_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)

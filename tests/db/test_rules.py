@@ -4,6 +4,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 from sidis.db.models import (
+    AssistanceLevel,
     CommitStatus,
     CompetenceStatus,
     ConsentType,
@@ -68,6 +69,7 @@ def evidence(**overrides: object) -> CompetenceEvidenceData:
         "competence_level": 3,
         "competence_status": CompetenceStatus.EVALUATED,
         "independent_performance": True,
+        "assistance_level": AssistanceLevel.NONE,
     }
     return CompetenceEvidenceData(**(fields | overrides))
 
@@ -307,3 +309,43 @@ def test_another_learners_consent_never_serves_this_learner() -> None:
     assert consent_allows_service("syn_a", records, NOW, guardian_required=False)
     assert consent_allows_service("syn_b", records, NOW, guardian_required=False) == []
     assert consent_allows_service("syn_c", records, NOW, guardian_required=False)
+
+
+def test_demonstrated_state_must_itself_be_evaluated_with_a_level_and_evidence() -> None:
+    for weak in (
+        demonstrated(competence_status=CompetenceStatus.PROVISIONAL),
+        demonstrated(competence_level=None),
+        demonstrated(last_evidence_id=None),
+    ):
+        assert rules_of(check_state(weak)) == {RuleId.DEMONSTRATED_NEEDS_EVIDENCE}, weak
+        assert demonstrated_is_supported(weak, evidence(), PASS_LEVEL), weak
+    assert check_state(demonstrated()) == []
+
+
+def test_pass_level_outside_0_to_3_is_a_violation() -> None:
+    for bad in (-1, 4):
+        found = demonstrated_is_supported(demonstrated(), evidence(), pass_level=bad)
+        assert RuleId.LEVEL_RANGE in rules_of(found), bad
+    for good in (0, 3):
+        assert demonstrated_is_supported(demonstrated(), evidence(), pass_level=good) == []
+
+
+def test_independent_performance_with_high_assistance_does_not_support_demonstration() -> None:
+    contradictory = evidence(assistance_level=AssistanceLevel.HIGH)
+    assert rules_of(demonstrated_is_supported(demonstrated(), contradictory, PASS_LEVEL)) == {
+        RuleId.DEMONSTRATED_NEEDS_EVIDENCE
+    }
+    assisted = evidence(independent_performance=False, assistance_level=AssistanceLevel.HIGH)
+    assert demonstrated_is_supported(demonstrated(), assisted, PASS_LEVEL)
+
+
+def test_an_open_session_puts_no_bound_on_a_cue_and_its_close_must_clamp_it() -> None:
+    cue = AffectiveCueData(session_id=uuid.uuid4(), expires_at=NOW + timedelta(days=30))
+    assert cue_expires_by_session_end(cue, None) == []
+    assert rules_of(cue_expires_by_session_end(cue, NOW)) == {RuleId.CUE_EXPIRES_BY_SESSION_END}
+
+
+def test_a_reason_of_tabs_and_newlines_is_not_traceable() -> None:
+    for blank in ("\t", "\n", " \t\r\n\x0b\x0c ", "\u00a0"):
+        audit = StateTransitionAuditData(commit_status=CommitStatus.REJECTED, reason=blank)
+        assert rules_of(transition_is_traceable(audit)) == {RuleId.TRANSITION_TRACEABLE}

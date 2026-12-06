@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict
 
 from .core import TurnCategory, TurnStatus
 from .enums import (
+    AssistanceLevel,
     CommitStatus,
     CompetenceStatus,
     ConsentType,
@@ -48,6 +49,7 @@ class CompetenceEvidenceData(Record):
     competence_level: int | None
     competence_status: CompetenceStatus
     independent_performance: bool
+    assistance_level: AssistanceLevel
 
 
 class AffectiveCueData(Record):

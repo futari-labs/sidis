@@ -14,6 +14,7 @@ from uuid import UUID
 from .models import (
     NONINSTRUCTIONAL_CATEGORIES,
     REVISION_LIMIT,
+    AssistanceLevel,
     CompetenceStatus,
     ConsentType,
     InstructionalState,
@@ -78,12 +79,31 @@ def not_assessed_is_blank(
     return out
 
 
+def demonstrated_state_is_complete(state: LearnerChunkStateData) -> list[Violation]:
+    """The row-level part of DEMONSTRATED, as ck_state_demonstrated_has_evaluated_evidence has it.
+
+    The state itself must be EVALUATED, carry a level, and point at an evidence record.
+    """
+    if state.learner_state is not LearnerState.DEMONSTRATED:
+        return []
+    rule = RuleId.DEMONSTRATED_NEEDS_EVIDENCE
+    problems = []
+    if state.competence_status is not CompetenceStatus.EVALUATED:
+        problems.append(f"DEMONSTRATED state status is {state.competence_status}, not EVALUATED")
+    if state.competence_level is None:
+        problems.append("DEMONSTRATED state has no competence_level")
+    if state.last_evidence_id is None:
+        problems.append("DEMONSTRATED state has no last_evidence_id")
+    return [Violation(rule, p) for p in problems]
+
+
 def check_state(state: LearnerChunkStateData) -> list[Violation]:
     return [
         *competence_level_in_range(state.competence_level),
         *not_assessed_is_blank(
             state.competence_status, state.competence_level, state.evaluation_completed
         ),
+        *demonstrated_state_is_complete(state),
     ]
 
 
@@ -102,13 +122,17 @@ def demonstrated_is_supported(
     """DEMONSTRATED needs the state's own EVALUATED, independent evidence at or above pass_level.
 
     pass_level comes from the approved rubric, which this repo does not hold yet, so the caller
-    supplies it. A NULL evidence level never satisfies it, even when pass_level is 0.
+    supplies it and it must lie in 0 to 3. A NULL evidence level never satisfies it, even when
+    pass_level is 0. Independent performance with HIGH assistance is a contradiction, so it fails.
     """
     if state.learner_state is not LearnerState.DEMONSTRATED:
         return []
     rule = RuleId.DEMONSTRATED_NEEDS_EVIDENCE
+    out = demonstrated_state_is_complete(state)
+    if not 0 <= pass_level <= 3:
+        out.append(Violation(RuleId.LEVEL_RANGE, f"pass_level {pass_level} is outside 0 to 3"))
     if evidence is None:
-        return _fail(rule, "DEMONSTRATED has no evidence record")
+        return [*out, Violation(rule, "DEMONSTRATED has no evidence record")]
     problems = []
     if evidence.evidence_id != state.last_evidence_id:
         problems.append("evidence is not the state's last_evidence_id")
@@ -122,7 +146,9 @@ def demonstrated_is_supported(
         problems.append(f"evidence level {evidence.competence_level} is below {pass_level}")
     if not evidence.independent_performance:
         problems.append("evidence is not independent performance")
-    return [Violation(rule, p) for p in problems]
+    elif evidence.assistance_level is AssistanceLevel.HIGH:
+        problems.append("evidence claims independent performance with HIGH assistance")
+    return [*out, *(Violation(rule, p) for p in problems)]
 
 
 def completion_does_not_promote(
