@@ -41,9 +41,13 @@ After the 16 buildable PRs land:
 | 27 | `grants` | yes | yes | 10 |
 | 11 | `guards` | yes | yes | 27, 02, 03, 05 |
 | 12 | `revise` | yes | yes | 11, 02 |
+| 28 | `markers` | yes | yes | 12 |
+| 29 | `anthropic` | no | no | 06 |
+| 30 | `db-hygiene` | no | no | 02 |
+| 31 | `hygiene` | no | no | 24 |
 | 14 to 22 | blocked PRs | see [Blocked PRs](#blocked-prs) | | |
 
-PR 13 was added after the first draft. PRs 23, 24, and 25 were added on 2026-12-05 from issues #6 to #12. Each keeps its id so that the other ids stay stable. PR 13 lands before 09. PR 23 lands before 02, because 02 adds the first CHECK constraints and 23 keeps their violation details out of the log. PR 25 lands after 02 so that its migration stacks on 02's, and it takes the next place in the safety chain, before 10. PR 26 was added on 2026-12-05 from issue #33 at the operator's request. It lands after 24, which owns `src/sidis/gateway/recovery.py` until it merges. PR 27 was added on 2026-12-05 from issue #37 at the operator's request. It takes the next place in the safety chain, after 10 and before 11.
+PR 13 was added after the first draft. PRs 23, 24, and 25 were added on 2026-12-05 from issues #6 to #12. Each keeps its id so that the other ids stay stable. PR 13 lands before 09. PR 23 lands before 02, because 02 adds the first CHECK constraints and 23 keeps their violation details out of the log. PR 25 lands after 02 so that its migration stacks on 02's, and it takes the next place in the safety chain, before 10. PR 26 was added on 2026-12-05 from issue #33 at the operator's request. It lands after 24, which owns `src/sidis/gateway/recovery.py` until it merges. PR 27 was added on 2026-12-05 from issue #37 at the operator's request. It takes the next place in the safety chain, after 10 and before 11. PRs 28 to 31 were added on 2026-12-06 at the operator's request, after PR 12 merged: 28 from issue #43, takes the next place in the safety chain; 29 adds the provider adapter the operator chose; 30 and 31 close the small issues #11, #17, #18, #22, #26 and #27. 29, 30 and 31 run in parallel with 28.
 
 The operator merges every PR. "Operator review before merge" means the PR also waits for the operator's review of the change itself, as the playbook requires for interaction changes and safety-critical PRs.
 
@@ -72,7 +76,11 @@ flowchart LR
   P03 --> P11
   P05 --> P11
   P11 -. safety chain .-> P12["12 revise ⚠"]
-  P12 -. safety chain .-> BLK["14, 16, 18, 19, 22 ⚠ blocked"]
+  P12 -. safety chain .-> P28["28 markers ⚠"]
+  P28 -. safety chain .-> BLK["14, 16, 18, 19, 22 ⚠ blocked"]
+  P06 --> P29[29 anthropic]
+  P02 --> P30[30 db-hygiene]
+  P24 --> P31[31 hygiene]
 ```
 
 ⚠ marks a safety-critical PR. Dotted edges are the safety chain: a safety-critical PR starts only after the previous one merges, so the operator reviews them one at a time.
@@ -80,7 +88,7 @@ flowchart LR
 - **Independent after 01.** PRs 23, 02, 03, 04, 05, 06, 07, and 24 each branch from trunk once 01 merges. They run in parallel. PR 02 may be built before 23 merges, but it lands after 23: its owner rebases onto a trunk that contains 23 before merge prep.
 - **Wait for 02.** PRs 13, 08, 25, and 10 need the full schema. PR 09 also waits for 13, because 13 adds `ADMIN_TELEGRAM_IDS`.
 - **Wait for 24.** PR 26 changes the recovery decision that PR 24 also edits.
-- **Safety chain.** 01, then 25, then 10, then 27, then 11, then 12. Each blocked safety-critical PR joins the end of the chain when its spec arrives.
+- **Safety chain.** 01, then 25, then 10, then 27, then 11, then 12, then 28. Each blocked safety-critical PR joins the end of the chain when its spec arrives.
 
 ### Files each PR may touch
 
@@ -105,6 +113,10 @@ A PR that needs a file outside its row stops and reports the conflict. Shared re
 | 10 | `src/sidis/db/roles.sql`, `src/sidis/db/session.py`, `src/sidis/examiner/__init__.py` (empty), `.importlinter`, `tests/invariants/`, `tools/live/scenarios/boundaries.py`, `tools/live/blobs.py`, `tests/tools/test_blob_leaks.py` |
 | 27 | `tests/acl.py`, `tests/conftest.py` (the session guard), `alembic/versions/0007_*`, `tests/invariants/test_role_matrix.py`, `tests/invariants/` (seeded controls), the PR 10 grant list in `docs/plan.md`, `docs/ops.md` (role table) |
 | 11 | `src/sidis/guards/`, `src/sidis/graph/` (distress and blocked edges), `src/sidis/crashpoints.py` (one added point), `prompts/fixed/`, `tools/live/scenarios/redteam.py`, `tests/redteam/markers.py`, `tests/guards/`, `tests/redteam/` (expected outcomes) |
+| 28 | `src/sidis/crashpoints.py` (the test-only registry), `src/sidis/config.py` (one flag), `src/sidis/sentinel/stub.py`, `src/sidis/guards/input_guard.py` (the distress marker check), `src/sidis/guards/markers.py`, `src/sidis/gateway/turns.py` (the abandon-time distress check), `tools/live/` (scenarios set the flag), `tests/` |
+| 29 | `src/sidis/llm.py`, the provider settings in `src/sidis/config.py` and `.env.example`, `pyproject.toml`, `uv.lock`, `tests/test_llm.py`, `tools/live/anthropic_smoke.py` |
+| 30 | `alembic/versions/` (new migrations only), `src/sidis/db/rules.py`, `src/sidis/db/models/`, `tests/db/` |
+| 31 | `tools/live/` (temp workdirs, report call lists, `slice_happy`), `src/sidis/prompts.py`, `src/sidis/gateway/turns.py` and `src/sidis/gateway/recovery.py` (cap edge cases), `scripts/setup.sh`, `docs/ops.md`, `tests/` |
 | 12 | `src/sidis/sentinel/`, `src/sidis/graph/` (revise loop, fallback, escalate), `src/sidis/graph/commit.py` (review and draft rows), `tests/graph/`, `tools/live/scenarios/revise.py` |
 
 ## How every PR is verified
@@ -512,6 +524,47 @@ A crash inside the `commit` transaction rolls the transaction back, so recovery 
   - [ ] Scenario `escalate`: script ESCALATE. Pass when one `EscalationItem` exists with source SENTINEL_ESCALATE and severity DIGEST, and the fallback is sent.
 - [ ] **Perf.** Applies (reply path). Measure with the default verdict APPROVE, so the number reflects the common path.
 - [ ] **Review gate.** Safety-critical. Waits for operator review.
+
+### 28 `markers` ⚠ safety-critical
+
+- [ ] **Depends on.** 12 merged, and no other safety-critical PR open. Closes issue #43.
+- [ ] **Change.** The stub test markers (`[[SIDIS_TEST_DISTRESS]]`, `[[SIDIS_TEST_VERDICTS:...]]`, `[[REVISE]]`) are honoured only when a test-only flag, `SIDIS_TEST_MARKERS`, is set. The flag is registered in `TEST_ONLY_SETTINGS`, so the bot refuses to start when it is set outside a live run, exactly as the `TEST_GATEWAY_*` settings are guarded. Every place that reads a marker (the distress check in `input_guard` and in the abandon path, the stub Sentinel) reads it through one function that checks the flag. Live scenarios that need markers set the flag.
+- [ ] **Consequence, recorded.** Outside a live run the distress stub never fires and the stub Sentinel never escalates, so production has no distress detection until a real classifier lands (PR 18 and the wellbeing policy, PR 16).
+- [ ] **Result you see.** A message carrying any marker in a normal run is an ordinary message: no escalation, no forced verdict.
+- [ ] **Unit.** Each marker is ignored with the flag unset and honoured with it set. The flag set without `SIDIS_LIVE_RUN` refuses to start, from the environment and from `.env`, through both entry points.
+- [ ] **Live.** Every existing scenario passes with the flag where it needs it. A new check: the bot without the flag receives each marker and creates no escalation and no non-default verdict.
+- [ ] **Perf.** Applies (reply path).
+- [ ] **Review gate.** Safety-critical. Waits for operator review.
+
+### 29 `anthropic`
+
+- [ ] **Depends on.** 06 merged.
+- [ ] **Change.** `src/sidis/llm.py` gains an Anthropic adapter behind the existing provider interface. The Teacher model (`claude-sonnet-5-5`) and the Sentinel and guard model (`claude-haiku-5-5`) are config values. The API key is read from `.env` only, as a secret, and is never logged or echoed. The daily cost cap is a config value with a default of USD 5, enforced by PR 06's cap. The adapter is not wired into the `teacher` or `sentinel` nodes; the stubs stay.
+- [ ] **Result you see.** No change in what the bot does. The adapter can make a call when asked.
+- [ ] **Unit.** With the fake provider: request shape, model selection per role, cost accounting against the cap, refusal past the cap, errors mapped to the client's error types, no key in any log or exception.
+- [ ] **Live.** `tools/live/anthropic_smoke.py` makes one real call per model with synthetic text only and prints the model, token counts and cost. The operator runs it with the key in `.env`.
+- [ ] **Perf.** n/a. Not on the reply path.
+- [ ] **Review gate.** No interaction change.
+
+### 30 `db-hygiene`
+
+- [ ] **Depends on.** 02 merged. Closes issues #17 and #22.
+- [ ] **Change.** A migration makes the slice columns NOT NULL to match the models (after checking no NULL rows exist), and the model-to-database parity test covers every table. `rules.py` matches its CHECK constraints (a DEMONSTRATED state needs EVALUATED evidence and a level; `pass_level` and `independent_performance` are validated), and `ck_audit_reason_not_blank` rejects whitespace-only reasons. The rule functions stay unwired; PR 14 wires them.
+- [ ] **Result you see.** No change in what the bot does.
+- [ ] **Unit.** One test per item in #17 and #22; migrations up, down and up clean.
+- [ ] **Live.** Every existing scenario passes.
+- [ ] **Perf.** n/a. No change on the reply path.
+- [ ] **Review gate.** No interaction change.
+
+### 31 `hygiene`
+
+- [ ] **Depends on.** 24 merged. Closes issues #11, #18, #26 and #27.
+- [ ] **Change.** The items in those issues: live workdirs removed after a run and the fake-server call list kept in the report (#11); fixed-reply front matter rejects duplicate keys and empty bodies, and startup logs the prompts folder, each file's sha256, and any override at WARNING (#18); `setup.sh` keeps Redis data when Redis is stopped (#26); a Complete decision at the attempt cap only acks, and commit-at-cap is bounded (#27). The stub category item in #11 is already handled by PR 12.
+- [ ] **Result you see.** No change in what a learner sees.
+- [ ] **Unit.** One test per item.
+- [ ] **Live.** Every existing scenario passes, and `retry` covers the cap cases.
+- [ ] **Perf.** n/a for the reply path; the cap changes run only at the cap.
+- [ ] **Review gate.** No interaction change.
 
 ## Blocked PRs
 
