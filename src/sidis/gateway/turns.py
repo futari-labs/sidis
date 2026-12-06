@@ -192,11 +192,23 @@ class TurnRunner:
                 attempts = await self._inbox.attempts(entry.update_id)
                 if attempts >= self._max_attempts:
                     config = {"configurable": {"thread_id": learner_key}}
-                    view = ThreadView.from_snapshot(await self._graph.aget_state(config))
+                    snapshot = await self._graph.aget_state(config)
+                    view = ThreadView.from_snapshot(snapshot)
                     if not reply_sent(recover(entry, view), view):
                         await self.abandon(learner_key, entry)
                         continue
                     if attempts >= self._max_attempts + COMMIT_EXTRA_ATTEMPTS:
+                        if is_distress(entry.text) or sentinel_escalation(snapshot.values):
+                            # The worker's abandon retries the commit with backoff. Acking would
+                            # lose the escalation.
+                            log.error(
+                                "escalation pending, commit left to the worker "
+                                "learner=%s update_id=%s attempts=%s",
+                                learner_key,
+                                entry.update_id,
+                                attempts,
+                            )
+                            continue
                         log.error(
                             "commit abandoned after reply sent learner=%s update_id=%s attempts=%s",
                             learner_key,
