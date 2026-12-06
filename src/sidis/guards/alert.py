@@ -5,12 +5,15 @@ from sidis.db.models import EscalationSeverity, EscalationSource
 from sidis.graph.state import EscalationProposal, TurnState
 
 
-def alert_human(state: TurnState) -> TurnState:
-    """Propose the IMMEDIATE distress escalation. Only `commit` inserts it."""
-    proposal = EscalationProposal(
+def distress_proposal() -> EscalationProposal:
+    return EscalationProposal(
         source=EscalationSource.DISTRESS.value, severity=EscalationSeverity.IMMEDIATE.value
     )
-    return {"escalation": proposal}
+
+
+def alert_human(state: TurnState) -> TurnState:
+    """Propose the IMMEDIATE distress escalation. Only `commit` inserts it."""
+    return {"escalation": distress_proposal()}
 
 
 def make_safe_reply(text: str) -> Callable[[TurnState], TurnState]:

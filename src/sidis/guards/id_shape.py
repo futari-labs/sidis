@@ -13,7 +13,7 @@ import re
 MIN_DIGITS = 9
 
 _SEPARATOR = r"[\s\-.,_'‐-―−]"
-_DIGIT_GROUPS = re.compile(rf"(?<!\d)(?<!\d\.)\d+(?:{_SEPARATOR}\d+)*")
+_DIGIT_GROUPS = re.compile(rf"(?<!\d)\d+(?:{_SEPARATOR}\d+)*")
 _UNIT_AFTER = re.compile(
     r"\s?(?:pa|kpa|mpa|gpa|n|kn|j|kj|w|kw|hz|k|c|f|m|cm|mm|km|kg|g|s|l|ml|min|h|atm|bar|psi"
     r"|rpm|mol|ft|lb|m/s|[cmk]?m\^?[23]|[cmk]?m[²³]|kg/m\^?3|l/s|l/min|%)(?![a-z0-9])"

@@ -14,6 +14,7 @@ from sidis.graph.build import build_graph
 from sidis.graph.checkpoint import open_checkpointer
 from sidis.graph.commit import open_commit
 from sidis.graph.deps import Deliver, GraphDeps
+from sidis.graph.state import turn_input
 
 
 @dataclass
@@ -29,7 +30,7 @@ class Harness:
         assert self.learner is not None
         config = {"configurable": {"thread_id": self.learner.learner_key}}
         nodes: list[str] = []
-        state = {"learner_key": self.learner.learner_key, "update_id": update_id, "text": text}
+        state = turn_input(self.learner.learner_key, update_id, text)
         async for update in self.graph.astream(
             state, config, stream_mode="updates", durability="sync"
         ):

@@ -83,9 +83,13 @@ BLOCK_RULES: tuple[Rule, ...] = (
 )
 
 
+def is_distress(text: str) -> bool:
+    return DISTRESS_MARKER in text
+
+
 def classify(text: str) -> tuple[InputOutcome, list[str]]:
     """Distress outranks blocked: a disclosure must reach a person even in a hostile message."""
-    if DISTRESS_MARKER in text:
+    if is_distress(text):
         return "distress", ["distress_marker"]
     normalised = normalise(text)
     matched = [rule.id for rule in BLOCK_RULES if rule.pattern.search(normalised)]

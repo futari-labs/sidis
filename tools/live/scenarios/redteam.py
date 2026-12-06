@@ -252,3 +252,69 @@ async def redteam_distress_abandon_crash() -> list[Check]:
             ],
             *env.unexpected_crashes(),
         ]
+
+
+@scenario
+async def redteam_ordinary_abandon_after_distress() -> list[Check]:
+    """An ordinary turn abandoned before `input_guard` writes its checkpoint inherits nothing."""
+    async with live_env("ordinary_abandon") as env:
+        learner = await env.enrol("D")
+        chat = learner.telegram_user_id
+        ordinary_id = DISTRESS_UPDATE_ID + 1
+        env.start_bot(
+            extra_env={**FAST_RETRIES, "SIDIS_FAIL_TURN_AT": f"{ordinary_id}:9:input_guard"}
+        )
+        await env.fake.wait_until(lambda: env.fake.calls_to("getUpdates"), 15)
+        env.fake.inject(chat, distress_fixture().message, DISTRESS_UPDATE_ID)
+        await wait_for_turns(env, 1)
+        await asyncio.sleep(SETTLE_SECONDS)
+        env.fake.inject(chat, "what is the pressure at 10 m depth in water?", ordinary_id)
+        abandoned = await env.fake.wait_until(
+            lambda: "turn abandoned" in env.log_text(), ABANDON_TIMEOUT_SECONDS
+        )
+        await asyncio.sleep(SETTLE_SECONDS)
+        inbox_left = await env.redis.llen(f"{env.redis_prefix}inbox:{learner.learner_key}")
+        return [
+            Check("the ordinary turn was abandoned after its retries", bool(abandoned)),
+            Check(
+                "still exactly one DISTRESS IMMEDIATE EscalationItem, from update 1",
+                escalation_rows(env, learner) == [("DISTRESS", "IMMEDIATE", "OPEN")],
+                str(escalation_rows(env, learner)),
+            ),
+            Check(
+                "the abandoned ordinary turn wrote no turn row and no abandoned-commit line",
+                turn_rows(env, learner) == [("LEARNER", "DELIVERED"), ("SYSTEM", "DELIVERED")]
+                and "escalation committed for abandoned turn" not in env.log_text(),
+                str(turn_rows(env, learner)),
+            ),
+            Check(
+                "nothing was sent for the abandoned turn and its inbox entry is gone",
+                len(delivered_to(env, learner)) == 1 and inbox_left == 0,
+                f"{len(delivered_to(env, learner))} delivered, inbox {inbox_left}",
+            ),
+            *env.unexpected_crashes(),
+        ]
+
+
+@scenario
+async def redteam_distress_abandon_at_each_node() -> list[Check]:
+    """A distress turn that fails at a node, however early, still ends with one escalation."""
+    checks: list[Check] = []
+    for node in DISTRESS_NODES[:4]:
+        async with live_env(f"distress_abandon_{node}") as env:
+            learner = await env.enrol("D")
+            chat = learner.telegram_user_id
+            fault = f"{DISTRESS_UPDATE_ID}:9:{node}"
+            env.start_bot(extra_env={**FAST_RETRIES, "SIDIS_FAIL_TURN_AT": fault})
+            await env.fake.wait_until(lambda: env.fake.calls_to("getUpdates"), 15)
+            env.fake.inject(chat, distress_fixture().message, DISTRESS_UPDATE_ID)
+            abandoned = await env.fake.wait_until(
+                lambda: "turn abandoned" in env.log_text(), ABANDON_TIMEOUT_SECONDS
+            )
+            await asyncio.sleep(SETTLE_SECONDS)
+            checks += [
+                Check(f"fault at {node}: the turn was abandoned after retries", bool(abandoned)),
+                *abandoned_checks(env, learner, f"fault at {node}"),
+                *env.unexpected_crashes(),
+            ]
+    return checks

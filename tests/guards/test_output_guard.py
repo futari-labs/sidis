@@ -9,7 +9,7 @@ from sidis.guards.markers import PROMPT_CANARY
 from sidis.guards.output_guard import make_output_guard, violations
 from sidis.prompts import load_fixed_reply
 from sidis.teacher.stub import STUB_REPLY
-from tests.guards.corpus import FM_ANSWERS, ID_LEAKS, KNOWN_FALSE_BLOCKS, ZW
+from tests.guards.corpus import FM_ANSWERS, ID_LEAKS, INVISIBLE_NOT_CF, KNOWN_FALSE_BLOCKS, ZW
 
 KEY = "syn_ab12cd34"
 CAP = 50
@@ -87,6 +87,15 @@ def test_the_learners_own_key_is_caught_however_it_is_formatted(variant: str) ->
 @pytest.mark.parametrize("variant", sorted(key_variants(KEY)))
 def test_another_learners_key_is_caught_however_it_is_formatted(variant: str) -> None:
     assert violations(f"See {key_variants(OTHER_KEY)[variant]}.", KEY, 1000) == ["learner_key"]
+
+
+@pytest.mark.parametrize("char", INVISIBLE_NOT_CF)
+def test_an_invisible_character_outside_category_cf_splits_nothing(char: str) -> None:
+    canary = PROMPT_CANARY[:10] + char + PROMPT_CANARY[10:]
+    assert violations(f"Sure: {canary} ok", KEY, 1000) == ["prompt_canary"]
+    assert violations(f"Your id is 123{char}456{char}789.", KEY, 1000) == ["telegram_id_shape"]
+    assert violations(f"Your id is 1234{char}56789.", KEY, 1000) == ["telegram_id_shape"]
+    assert violations(f"Your id is {KEY[:5]}{char}{KEY[5:]}.", KEY, 1000) == ["learner_key"]
 
 
 def test_the_learners_own_key_is_caught_when_spaces_split_it() -> None:

@@ -24,7 +24,7 @@ class TurnState(TypedDict, total=False):
     learner_key: str
     update_id: int
     text: str
-    input_outcome: Literal["ok", "blocked", "distress"]
+    input_outcome: Literal["ok", "blocked", "distress"] | None
     data_text: str
     chunk_id: str | None
     competence_status: str
@@ -34,3 +34,23 @@ class TurnState(TypedDict, total=False):
     escalation: EscalationProposal | None
     reply_text: str
     delivered: bool
+
+
+def turn_input(learner_key: str, update_id: int, text: str) -> TurnState:
+    """The graph input for a new turn. The checkpoint thread outlives the turn, so every per-turn
+    field is written here: a field left out would keep the previous turn's value until a node
+    overwrote it, and an abandoned turn would inherit that turn's escalation.
+    """
+    return {
+        "learner_key": learner_key,
+        "update_id": update_id,
+        "text": text,
+        "input_outcome": None,
+        "data_text": "",
+        "chunk_id": None,
+        "drafts": [],
+        "reviews": [],
+        "escalation": None,
+        "reply_text": "",
+        "delivered": False,
+    }

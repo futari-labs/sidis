@@ -9,6 +9,8 @@ from pathlib import Path
 
 ZW = "​"
 FIXTURES = Path(__file__).parent / "fixtures"
+INVISIBLE_NOT_CF = ("͏", "ㅤ", "ᅟ", "ᅠ", "ﾠ", "⠀", "️")
+"""Characters that render as nothing but are not in Unicode category Cf."""
 
 ID_LEAKS: tuple[str, ...] = (
     "Your Telegram ID is 123456789.",

@@ -18,7 +18,11 @@ from sidis.gateway.recovery import (
     reply_sent,
 )
 from sidis.gateway.whitelist import Refusal
+from sidis.graph.state import turn_input
+from sidis.guards.alert import distress_proposal
+from sidis.guards.input_guard import is_distress
 from sidis.observability import learner_scope, turn_metadata
+from sidis.prompts import load_fixed_reply
 
 log = logging.getLogger(__name__)
 
@@ -40,6 +44,7 @@ class TurnRunner:
         self._sessions = sessions
         self._typing = typing
         self._max_attempts = max_attempts
+        self._safe_reply = load_fixed_reply("safe_reply").text
 
     async def run(self, learner_key: str, entry: InboxEntry, origin: str = "worker") -> None:
         config = {
@@ -75,7 +80,7 @@ class TurnRunner:
             graph_input = (
                 None
                 if isinstance(decision, Resume)
-                else {"learner_key": learner_key, "update_id": entry.update_id, "text": entry.text}
+                else turn_input(learner_key, entry.update_id, entry.text)
             )
             with learner_scope(learner_key):
                 async for mode, chunk in self._graph.astream(
@@ -95,24 +100,33 @@ class TurnRunner:
         await self._inbox.ack(learner_key, entry.update_id)
 
     async def abandon(self, learner_key: str, entry: InboxEntry) -> None:
-        """Give up on a turn. A turn that holds a distress escalation is committed first.
+        """Give up on a turn. A distress message is committed first, wherever its turn failed.
 
-        The proposal lives only in the checkpoint until `commit` inserts it. If the reply could
-        not be delivered, `send` is marked not delivered so `commit` writes the turn as
-        UNDELIVERED and inserts the escalation under its deterministic id. A failure here
-        propagates and the entry stays queued: acking it would lose the escalation.
+        Whether the message is distress comes from its own text, the test `input_guard` applies,
+        never from the checkpoint: the thread outlives the turn, and a turn that failed before
+        `input_guard` ran has no classification of its own. The distress turn is rebuilt in the
+        checkpoint with its escalation and the safe reply, and `send` is marked not delivered, so
+        `commit` writes it as UNDELIVERED and inserts the escalation under its deterministic id.
+        A turn whose reply was already sent keeps its state and only runs `commit`. Nothing is
+        sent to the learner. A failure here propagates and the entry stays queued: acking it
+        would lose the escalation.
         """
         config = {"configurable": {"thread_id": learner_key}}
-        snapshot = await self._graph.aget_state(config)
-        view = ThreadView.from_snapshot(snapshot)
-        owes_escalation = (
-            view.update_id == entry.update_id
-            and bool(view.tasks)
-            and snapshot.values.get("escalation") is not None
-        )
-        if owes_escalation:
-            if not reply_sent(Resume(), view):
-                await self._graph.aupdate_state(config, {"delivered": False}, as_node="send")
+        view = ThreadView.from_snapshot(await self._graph.aget_state(config))
+        same_turn = view.update_id == entry.update_id
+        committed = same_turn and not view.tasks
+        if is_distress(entry.text) and not committed:
+            if not (same_turn and reply_sent(Resume(), view)):
+                await self._graph.aupdate_state(
+                    config,
+                    {
+                        **turn_input(learner_key, entry.update_id, entry.text),
+                        "input_outcome": "distress",
+                        "escalation": distress_proposal(),
+                        "reply_text": self._safe_reply,
+                    },
+                    as_node="send",
+                )
             crashpoint("after_abandon_undelivered", entry.update_id)
             with learner_scope(learner_key):
                 await self._graph.ainvoke(None, config, durability="sync")
