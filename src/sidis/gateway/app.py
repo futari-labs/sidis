@@ -77,6 +77,7 @@ async def run(settings: Settings) -> None:
                 settings.max_concurrent_learners,
                 settings.turn_retry_backoff_seconds,
                 settings.worker_error_backoff_seconds,
+                runner.abandon,
             )
             gateway = Gateway(
                 bot,

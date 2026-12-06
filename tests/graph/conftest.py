@@ -22,6 +22,8 @@ class Harness:
     sessions: async_sessionmaker
     delivered: list[tuple[str, str]] = field(default_factory=list)
     learner: Enrolment | None = None
+    failures: list[Exception] = field(default_factory=list)
+    """While this list holds an exception, `deliver` raises it instead of delivering."""
 
     async def run_turn(self, update_id: int, text: str) -> list[str]:
         assert self.learner is not None
@@ -58,12 +60,15 @@ async def harness(
 ) -> AsyncIterator[Harness]:
     await seed_synthetic_chunk(sessions)
     delivered: list[tuple[str, str]] = []
+    failures: list[Exception] = []
 
     async def deliver(learner_key: str, text: str) -> bool:
+        if failures:
+            raise failures[0]
         delivered.append((learner_key, text))
         return True
 
     async with split_role_graph(database_url, role_sessions, deliver) as graph:
-        h = Harness(graph=graph, sessions=sessions, delivered=delivered)
+        h = Harness(graph=graph, sessions=sessions, delivered=delivered, failures=failures)
         h.learner = await enrol_synthetic(sessions)
         yield h

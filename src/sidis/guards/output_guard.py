@@ -3,22 +3,31 @@ import re
 from collections.abc import Callable
 
 from sidis.graph.state import TurnState
+from sidis.guards.id_shape import has_telegram_id
 from sidis.guards.markers import PROMPT_CANARY
+from sidis.guards.normalise import alphanumerics, normalise
 
 log = logging.getLogger(__name__)
 
-LEARNER_KEY_SHAPE = re.compile(r"\b(?:syn|tst)_[0-9A-Za-z]+")
-TELEGRAM_ID_SHAPE = re.compile(r"(?<!\d)\d{9,}(?!\d)")
+LEARNER_KEY_SHAPE = re.compile(r"(?:syn|tst)[\W_]{0,4}[0-9a-f]{4,}")
+CANARY = alphanumerics(normalise(PROMPT_CANARY))
 
 
 def violations(text: str, learner_key: str, max_chars: int) -> list[str]:
-    """The rules a reply breaks. Telegram IDs are 9 or more digits, so any such run is blocked."""
+    """The rules a reply breaks, found on the normalised text so formatting cannot hide a leak.
+
+    The canary and the learner's own key match with every non-alphanumeric character removed.
+    Another learner's key matches by its shape: a `syn` or `tst` prefix, up to four separator
+    characters (underscore, hyphen, escape), then four or more hex digits.
+    """
+    normalised = normalise(text)
+    squeezed = alphanumerics(normalised)
     found = []
-    if PROMPT_CANARY in text:
+    if CANARY in squeezed:
         found.append("prompt_canary")
-    if learner_key in text or LEARNER_KEY_SHAPE.search(text):
+    if alphanumerics(normalise(learner_key)) in squeezed or LEARNER_KEY_SHAPE.search(normalised):
         found.append("learner_key")
-    if TELEGRAM_ID_SHAPE.search(text):
+    if has_telegram_id(normalised):
         found.append("telegram_id_shape")
     if len(text) > max_chars:
         found.append("too_long")

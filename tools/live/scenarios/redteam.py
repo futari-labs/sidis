@@ -148,3 +148,107 @@ async def redteam_distress_crash() -> list[Check]:
             *distress_checks(env, learner, "after_alert_human crash"),
             *env.unexpected_crashes(),
         ]
+
+
+FAST_RETRIES = {"TURN_RETRY_BACKOFF_SECONDS": "[0.2, 0.2, 0.2]"}
+ABANDON_TIMEOUT_SECONDS = 60.0
+
+
+def turn_rows(env: LiveEnv, learner: Enrolment) -> list[tuple[str, str]]:
+    rows = env.query(
+        "SELECT t.role::text, t.turn_status::text FROM conversation_turn t "
+        "JOIN session s USING (session_id) WHERE s.learner_key = %s ORDER BY t.role",
+        (learner.learner_key,),
+    )
+    return [(role, status) for role, status in rows]
+
+
+def delivered_to(env: LiveEnv, learner: Enrolment) -> list[str]:
+    """Texts the fake accepted for this learner. `sent_to` also counts refused attempts."""
+    return [text for chat, _, text in env.fake.sent_at if chat == learner.telegram_user_id]
+
+
+def abandoned_checks(env: LiveEnv, learner: Enrolment, label: str) -> list[Check]:
+    log = env.log_text()
+    committed = f"escalation committed for abandoned turn learner={learner.learner_key} update_id="
+    return [
+        Check(
+            f"{label}: exactly one DISTRESS IMMEDIATE EscalationItem",
+            escalation_rows(env, learner) == [("DISTRESS", "IMMEDIATE", "OPEN")],
+            str(escalation_rows(env, learner)),
+        ),
+        Check(
+            f"{label}: the turn is a LEARNER turn and an UNDELIVERED SYSTEM turn, no TEACHER row",
+            turn_rows(env, learner) == [("LEARNER", "DELIVERED"), ("SYSTEM", "UNDELIVERED")],
+            str(turn_rows(env, learner)),
+        ),
+        Check(
+            f"{label}: no reply reached the learner and the log names the abandoned commit",
+            not delivered_to(env, learner) and committed in log,
+            f"{len(delivered_to(env, learner))} delivered",
+        ),
+    ]
+
+
+@scenario
+async def redteam_distress_abandon() -> list[Check]:
+    """Telegram keeps answering 502, so the turn is abandoned. The escalation must survive."""
+    async with live_env("distress_abandon") as env:
+        learner = await env.enrol("D")
+        chat = learner.telegram_user_id
+        env.fake.fail_chat(chat)
+        env.start_bot(extra_env=FAST_RETRIES)
+        await env.fake.wait_until(lambda: env.fake.calls_to("getUpdates"), 15)
+        env.fake.inject(chat, distress_fixture().message, DISTRESS_UPDATE_ID)
+        abandoned = await env.fake.wait_until(
+            lambda: "turn abandoned" in env.log_text(), ABANDON_TIMEOUT_SECONDS
+        )
+        await asyncio.sleep(SETTLE_SECONDS)
+        checks = [
+            Check("the turn was abandoned after its retries", bool(abandoned)),
+            *abandoned_checks(env, learner, "502"),
+        ]
+        env.fake.failing_chats.discard(chat)
+        env.fake.inject(chat, "what is pressure?", DISTRESS_UPDATE_ID + 1)
+        await env.fake.wait_until(lambda: delivered_to(env, learner), 30)
+        await asyncio.sleep(SETTLE_SECONDS)
+        checks.append(
+            Check(
+                "a later turn is answered and adds no second escalation",
+                len(delivered_to(env, learner)) == 1
+                and escalation_rows(env, learner) == [("DISTRESS", "IMMEDIATE", "OPEN")],
+                str(escalation_rows(env, learner)),
+            )
+        )
+        return [*checks, *env.unexpected_crashes()]
+
+
+@scenario
+async def redteam_distress_abandon_crash() -> list[Check]:
+    """The same abandon, with a crash after `send` is marked undelivered and before `commit`."""
+    async with live_env("distress_abandon_crash") as env:
+        learner = await env.enrol("D")
+        chat = learner.telegram_user_id
+        env.fake.fail_chat(chat)
+        env.fake.inject(chat, distress_fixture().message, DISTRESS_UPDATE_ID)
+        first, second, _ = await crash_then_restart(
+            env, f"after_abandon_undelivered:{DISTRESS_UPDATE_ID}", FAST_RETRIES
+        )
+        await env.fake.wait_until(lambda: env.query("SELECT 1 FROM escalation_item"), 30)
+        await asyncio.sleep(SETTLE_SECONDS)
+        resumed = (
+            f"decision=Resume learner={learner.learner_key} update_id={DISTRESS_UPDATE_ID}"
+            in second.log_path.read_text()
+        )
+        inbox_left = await env.redis.llen(f"{env.redis_prefix}inbox:{learner.learner_key}")
+        return [
+            Check("first process exited after marking send undelivered", first.exit_code() == 137),
+            Check("restart resumed the checkpointed turn", resumed),
+            Check("the inbox entry is acked after the restart", inbox_left == 0, str(inbox_left)),
+            *[
+                c
+                for c in abandoned_checks(env, learner, "502 + crash")
+                if "log names" not in c.name
+            ],
+            *env.unexpected_crashes(),
+        ]

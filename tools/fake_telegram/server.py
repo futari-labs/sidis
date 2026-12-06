@@ -54,6 +54,7 @@ class FakeTelegram:
         self.handed_at: dict[int, float] = {}
         self.sent_at: list[tuple[int, float, str]] = []
         self.blocked_chats: set[int] = set()
+        self.failing_chats: set[int] = set()
         self._next_update_id = 1
         self._wake = asyncio.Event()
         self._runner: web.AppRunner | None = None
@@ -103,6 +104,10 @@ class FakeTelegram:
         """Answer sendMessage for this chat with Telegram's 403, as if the user blocked the bot."""
         self.blocked_chats.add(chat_id)
 
+    def fail_chat(self, chat_id: int) -> None:
+        """Answer sendMessage for this chat with a 502 until it leaves `failing_chats`."""
+        self.failing_chats.add(chat_id)
+
     def calls_to(self, method: str) -> list[Call]:
         return [call for call in self.calls if call.method == method]
 
@@ -142,6 +147,8 @@ class FakeTelegram:
             chat_id = int(params["chat_id"])
             if chat_id in self.blocked_chats:
                 return self._forbidden()
+            if chat_id in self.failing_chats:
+                return self._bad_gateway()
             self.sent_at.append((chat_id, call.t, params["text"]))
             message = Message.model_validate(
                 {
@@ -189,6 +196,11 @@ class FakeTelegram:
     def _forbidden() -> web.Response:
         body = Response[bool](ok=False, error_code=403, description=BLOCKED_DESCRIPTION)
         return web.json_response(body.model_dump(mode="json", exclude_none=True), status=403)
+
+    @staticmethod
+    def _bad_gateway() -> web.Response:
+        body = Response[bool](ok=False, error_code=502, description="Bad Gateway")
+        return web.json_response(body.model_dump(mode="json", exclude_none=True), status=502)
 
     @staticmethod
     def _ok(result: Any) -> web.Response:

@@ -70,6 +70,9 @@ def make_commit(
         replies = [(d["revision"], d["text"]) for d in state["drafts"]] or [(0, "")]
         final = replies[-1][0]
         chunk_id = state.get("chunk_id")
+        reply_role = (
+            TurnRole.TEACHER if state.get("input_outcome", "ok") == "ok" else TurnRole.SYSTEM
+        )
         turns: list[dict[str, Any]] = []
         texts: list[dict[str, Any]] = []
         async with sessions.begin() as session:
@@ -88,15 +91,13 @@ def make_commit(
             teacher_turns: dict[int, uuid.UUID] = {}
             for revision, draft_text in replies:
                 is_final = revision == final
-                teacher_turn = keys.turn_id(learner_key, update_id, TurnRole.TEACHER, revision)
+                teacher_turn = keys.turn_id(learner_key, update_id, reply_role, revision)
                 teacher_turns[revision] = teacher_turn
                 status = TurnStatus.REJECTED
                 if is_final:
                     delivered = state.get("delivered", False)
                     status = TurnStatus.DELIVERED if delivered else TurnStatus.UNDELIVERED
-                turns.append(
-                    _turn_row(teacher_turn, session_id, chunk_id, TurnRole.TEACHER, status)
-                )
+                turns.append(_turn_row(teacher_turn, session_id, chunk_id, reply_role, status))
                 body = state["reply_text"] if is_final else draft_text
                 texts.append({"turn_id": teacher_turn, "body": body})
             await session.execute(insert(ConversationTurn).on_conflict_do_nothing(), turns)
