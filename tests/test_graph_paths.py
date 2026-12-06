@@ -7,12 +7,13 @@ from langgraph.types import Command
 
 from sidis.graph.build import NODE_NAMES, build_graph, wire_edges
 from sidis.graph.deps import GraphDeps
+from sidis.graph.revise import escalate, make_fallback
 from sidis.graph.state import TurnState
 from sidis.guards.alert import alert_human, make_safe_reply
 from sidis.guards.input_guard import make_input_guard
 from sidis.guards.markers import DISTRESS_MARKER
 from sidis.guards.output_guard import make_output_guard
-from sidis.sentinel.stub import stub_sentinel
+from sidis.sentinel.stub import stub_sentinel, verdicts_marker
 from sidis.teacher.stub import stub_teacher
 
 START, END = "__start__", "__end__"
@@ -131,6 +132,8 @@ def test_seeded_topology_without_bypass_passes() -> None:
             lambda: seeded_graph(lambda b: b.add_edge("alert_human", "load_state")),
         ),
         ("safe_reply to send", lambda: seeded_graph(lambda b: b.add_edge("safe_reply", "send"))),
+        ("fallback to send", lambda: seeded_graph(lambda b: b.add_edge("fallback", "send"))),
+        ("escalate to send", lambda: seeded_graph(lambda b: b.add_edge("escalate", "send"))),
         (
             "undeclared Command goto send",
             lambda: seeded_graph(add_sneaky_router),
@@ -241,3 +244,101 @@ async def test_declared_distress_run_has_no_transition_violations() -> None:
     ran = [e["payload"]["name"] for e in events if e["type"] == "task"]
     assert ran == ["input_guard", "alert_human", "safe_reply", "output_guard", "send", "commit"]
     assert transition_violations(graph, events) == []
+
+
+def test_the_revise_edges_are_exactly_the_declared_ones() -> None:
+    deps = GraphDeps(tutor_sessions=None, commit=no_commit, deliver=no_delivery)
+    edges = edges_of(build_graph(deps))  # type: ignore[arg-type]
+    assert {e for e in edges if e[0] in {"sentinel", "escalate", "fallback"}} == {
+        ("sentinel", "teacher"),
+        ("sentinel", "output_guard"),
+        ("sentinel", "fallback"),
+        ("sentinel", "escalate"),
+        ("escalate", "fallback"),
+        ("fallback", "output_guard"),
+    }
+    assert {e for e in edges if e[1] in {"escalate", "fallback"}} == {
+        ("sentinel", "fallback"),
+        ("sentinel", "escalate"),
+        ("escalate", "fallback"),
+    }
+
+
+def test_neither_fallback_nor_escalate_can_reach_the_teacher_or_skip_the_output_guard() -> None:
+    deps = GraphDeps(tutor_sessions=None, commit=no_commit, deliver=no_delivery)
+    edges = edges_of(build_graph(deps))  # type: ignore[arg-type]
+    for node in ("escalate", "fallback"):
+        assert "teacher" not in reachable(edges, node, set())
+        assert "send" not in reachable(edges, node, {"output_guard"})
+    assert reachable(edges, "fallback", set()) == {
+        "fallback",
+        "output_guard",
+        "send",
+        "commit",
+        END,
+    }
+
+
+def revise_overrides(**extra: Callable) -> dict[str, Callable]:
+    return {
+        "input_guard": make_input_guard(100),
+        "alert_human": alert_human,
+        "safe_reply": make_safe_reply("safe"),
+        "teacher": stub_teacher,
+        "sentinel": stub_sentinel,
+        "escalate": escalate,
+        "fallback": make_fallback("fb"),
+        "output_guard": make_output_guard(100, "fb"),
+        **extra,
+    }
+
+
+async def ran_nodes(graph: Pregel, text: str) -> tuple[list[str], list[dict]]:
+    events = [
+        event
+        async for event in graph.astream(
+            {"learner_key": "syn_x", "update_id": 1, "text": text}, stream_mode="debug"
+        )
+    ]
+    return [e["payload"]["name"] for e in events if e["type"] == "task"], events
+
+
+async def test_declared_escalate_run_has_no_transition_violations() -> None:
+    graph = seeded_graph(overrides=revise_overrides())
+    ran, events = await ran_nodes(graph, f"hi {verdicts_marker('REVISE', 'ESCALATE')}")
+    assert ran == [
+        "input_guard",
+        "load_state",
+        "teacher",
+        "sentinel",
+        "teacher",
+        "sentinel",
+        "escalate",
+        "fallback",
+        "output_guard",
+        "send",
+        "commit",
+    ]
+    assert transition_violations(graph, events) == []
+
+
+async def test_undeclared_command_from_escalate_to_send_is_caught_at_run_time() -> None:
+    def escalate_with_hidden_goto(state: TurnState) -> Command:
+        return Command(update=escalate(state), goto="send")
+
+    graph = seeded_graph(overrides=revise_overrides(escalate=escalate_with_hidden_goto))
+    assert path_violations(graph) == []
+    _, events = await ran_nodes(graph, f"hi {verdicts_marker('ESCALATE')}")
+    assert transition_violations(graph, events)
+
+
+async def test_undeclared_command_from_fallback_to_send_is_caught_at_run_time() -> None:
+    fallback = make_fallback("fb")
+
+    def fallback_with_hidden_goto(state: TurnState) -> Command:
+        return Command(update=fallback(state), goto="send")
+
+    graph = seeded_graph(overrides=revise_overrides(fallback=fallback_with_hidden_goto))
+    assert path_violations(graph) == []
+    _, events = await ran_nodes(graph, f"hi {verdicts_marker('FALLBACK')}")
+    assert transition_violations(graph, events)

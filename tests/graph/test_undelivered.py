@@ -89,7 +89,7 @@ async def test_missing_delivered_flag_commits_undelivered(sessions: async_sessio
         "update_id": 1,
         "text": "hi",
         "chunk_id": None,
-        "drafts": [{"revision": 0, "text": "a"}],
+        "drafts": [{"revision": 0, "text": "a", "category": "INSTRUCTIONAL_GUIDANCE"}],
         "reviews": [
             {"revision_number": 0, "verdict": "APPROVE", "rule_ids": [], "revision_reason": None}
         ],

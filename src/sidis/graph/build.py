@@ -9,12 +9,13 @@ from langgraph.pregel import Pregel
 from sidis.crashpoints import crashpoint, hold_before_send
 from sidis.graph.deps import GraphDeps
 from sidis.graph.load_state import make_load_state
+from sidis.graph.revise import escalate, make_fallback, route_after_sentinel
 from sidis.graph.state import TurnState
 from sidis.guards.alert import alert_human, make_safe_reply
 from sidis.guards.input_guard import make_input_guard, route_after_input_guard
 from sidis.guards.output_guard import make_output_guard
 from sidis.prompts import load_fixed_reply
-from sidis.sentinel.stub import route_after_sentinel, stub_sentinel
+from sidis.sentinel.stub import stub_sentinel
 from sidis.teacher.stub import stub_teacher
 
 NODE_NAMES = (
@@ -24,6 +25,8 @@ NODE_NAMES = (
     "load_state",
     "teacher",
     "sentinel",
+    "escalate",
+    "fallback",
     "output_guard",
     "send",
     "commit",
@@ -44,8 +47,15 @@ def wire_edges(builder: StateGraph) -> None:
     builder.add_conditional_edges(
         "sentinel",
         route_after_sentinel,
-        {"revise": "teacher", "approve": "output_guard"},
+        {
+            "revise": "teacher",
+            "approve": "output_guard",
+            "fallback": "fallback",
+            "escalate": "escalate",
+        },
     )
+    builder.add_edge("escalate", "fallback")
+    builder.add_edge("fallback", "output_guard")
     builder.add_edge("output_guard", "send")
     builder.add_edge("send", "commit")
     builder.add_edge("commit", END)
@@ -74,6 +84,7 @@ def build_graph(
         crashpoint("after_commit_tx", state["update_id"])
         return {}
 
+    fallback_text = load_fixed_reply("fallback").text
     nodes: dict[str, Any] = {
         "input_guard": make_input_guard(deps.input_max_chars),
         "alert_human": alert_human,
@@ -81,7 +92,9 @@ def build_graph(
         "load_state": make_load_state(deps.tutor_sessions, deps.probe_load_state_write),
         "teacher": stub_teacher,
         "sentinel": sentinel,
-        "output_guard": make_output_guard(deps.reply_max_chars, load_fixed_reply("fallback").text),
+        "escalate": escalate,
+        "fallback": make_fallback(fallback_text),
+        "output_guard": make_output_guard(deps.reply_max_chars, fallback_text),
         "send": send,
         "commit": commit_node,
     }

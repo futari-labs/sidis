@@ -16,6 +16,7 @@ from sidis.db.models import (
     Verdict,
 )
 from sidis.graph.commit import make_commit
+from sidis.graph.state import turn_input
 from sidis.sentinel.stub import REVISE_MARKER
 from sidis.teacher.stub import STUB_REPLY
 from tests.conftest import TEST_DB
@@ -84,7 +85,10 @@ async def test_commit_twice_leaves_the_same_rows(harness: Harness) -> None:
         "update_id": 1,
         "text": f"hello {REVISE_MARKER}",
         "chunk_id": None,
-        "drafts": [{"revision": 0, "text": "a"}, {"revision": 1, "text": "b"}],
+        "drafts": [
+            {"revision": 0, "text": "a", "category": "INSTRUCTIONAL_GUIDANCE"},
+            {"revision": 1, "text": "b", "category": "INSTRUCTIONAL_GUIDANCE"},
+        ],
         "reviews": [
             {"revision_number": 0, "verdict": "REVISE", "rule_ids": [], "revision_reason": "x"},
             {"revision_number": 1, "verdict": "APPROVE", "rule_ids": [], "revision_reason": None},
@@ -150,3 +154,8 @@ async def test_executed_transitions_follow_declared_edges(harness: Harness) -> N
         )
     ]
     assert transition_violations(harness.graph, events) == []
+
+
+def test_a_new_turn_starts_with_a_draft_reply_source() -> None:
+    """A thread outlives its turns: a `fixed` source left by a fallback turn must not carry over."""
+    assert turn_input("syn_x", 2, "hi")["reply_source"] == "draft"

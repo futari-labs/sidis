@@ -1,9 +1,11 @@
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 
 class Draft(TypedDict):
     revision: int
     text: str
+    category: str
+    """The Teacher's own label, a `TurnCategory` value. `commit` writes it as given."""
 
 
 class Review(TypedDict):
@@ -18,6 +20,8 @@ class EscalationProposal(TypedDict):
 
     source: str
     severity: str
+    review_revision: NotRequired[int]
+    """The `revision_number` of the review that raised it. Absent for a distress alert."""
 
 
 class TurnState(TypedDict, total=False):
@@ -33,6 +37,8 @@ class TurnState(TypedDict, total=False):
     reviews: list[Review]
     escalation: EscalationProposal | None
     reply_text: str
+    reply_source: Literal["draft", "fixed"]
+    """`fixed` when `reply_text` is a safe reply or the fallback, not a draft."""
     delivered: bool
 
 
@@ -52,5 +58,6 @@ def turn_input(learner_key: str, update_id: int, text: str) -> TurnState:
         "reviews": [],
         "escalation": None,
         "reply_text": "",
+        "reply_source": "draft",
         "delivered": False,
     }

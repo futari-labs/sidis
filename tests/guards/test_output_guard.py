@@ -154,6 +154,39 @@ def test_a_safe_reply_with_no_draft_is_checked_too() -> None:
     assert run({"reply_text": f"hello {PROMPT_CANARY}"}) == FALLBACK
 
 
+REJECTED_DRAFTS = [{"revision": n, "text": f"rejected draft {n}"} for n in range(3)]
+
+
+def test_a_fallback_replaces_the_rejected_drafts_instead_of_the_last_of_them() -> None:
+    """The guard once sent `drafts[-1]` whenever drafts existed, so the fallback never went out."""
+    state = {"drafts": REJECTED_DRAFTS, "reply_text": "the fallback", "reply_source": "fixed"}
+    assert run(state) == "the fallback"
+
+
+def test_a_fallback_is_checked_too() -> None:
+    state = {
+        "drafts": REJECTED_DRAFTS,
+        "reply_text": f"fallback {PROMPT_CANARY}",
+        "reply_source": "fixed",
+    }
+    assert run(state) == FALLBACK
+
+
+def test_a_blocked_draft_hands_the_commit_node_a_fixed_reply() -> None:
+    guard = make_output_guard(CAP, FALLBACK)
+    state = {"learner_key": KEY, "update_id": 1, "reply_text": "", "reply_source": "draft"}
+    leaking = [{"revision": 0, "text": f"leak {PROMPT_CANARY}"}]
+    assert guard({**state, "drafts": leaking}) == {  # type: ignore[arg-type,typeddict-item]
+        "reply_text": FALLBACK,
+        "reply_source": "fixed",
+    }
+    clean = [{"revision": 0, "text": "fine"}]
+    assert guard({**state, "drafts": clean}) == {  # type: ignore[arg-type,typeddict-item]
+        "reply_text": "fine",
+        "reply_source": "draft",
+    }
+
+
 def test_the_fixed_placeholders_are_unapproved_and_pass_the_guard() -> None:
     for name in ("safe_reply", "fallback"):
         reply = load_fixed_reply(name)

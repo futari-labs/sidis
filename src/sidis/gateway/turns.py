@@ -6,6 +6,7 @@ from langgraph.pregel import Pregel
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from sidis.crashpoints import crashpoint, turn_fault
+from sidis.db.models import EscalationSource, Verdict
 from sidis.gateway.consent import has_active_consent
 from sidis.gateway.inbox import Inbox, InboxEntry
 from sidis.gateway.recovery import (
@@ -18,7 +19,8 @@ from sidis.gateway.recovery import (
     reply_sent,
 )
 from sidis.gateway.whitelist import Refusal
-from sidis.graph.state import turn_input
+from sidis.graph.revise import escalate
+from sidis.graph.state import EscalationProposal, TurnState, turn_input
 from sidis.guards.alert import distress_proposal
 from sidis.guards.input_guard import is_distress
 from sidis.observability import learner_scope, turn_metadata
@@ -28,6 +30,21 @@ log = logging.getLogger(__name__)
 
 # LangGraph adds this key, not a node, to an update replayed from a task's saved writes.
 CACHED_UPDATE_KEY = "__metadata__"
+
+
+def sentinel_escalation(values: TurnState) -> EscalationProposal | None:
+    """The Sentinel escalation of the turn in `values`, proposed by `escalate` or not yet.
+
+    The turn's last review is ESCALATE exactly when `route_after_sentinel` sends it to `escalate`,
+    so a fault at that node leaves the review without the proposal. `escalate` builds both.
+    """
+    proposal = values.get("escalation")
+    if proposal is not None:
+        return proposal if proposal["source"] == EscalationSource.SENTINEL_ESCALATE.value else None
+    reviews = values.get("reviews")
+    if reviews and reviews[-1]["verdict"] == Verdict.ESCALATE.value:
+        return escalate(values)["escalation"]
+    return None
 
 
 class TurnRunner:
@@ -45,6 +62,7 @@ class TurnRunner:
         self._typing = typing
         self._max_attempts = max_attempts
         self._safe_reply = load_fixed_reply("safe_reply").text
+        self._fallback = load_fixed_reply("fallback").text
 
     async def run(self, learner_key: str, entry: InboxEntry, origin: str = "worker") -> None:
         config = {
@@ -100,31 +118,34 @@ class TurnRunner:
         await self._inbox.ack(learner_key, entry.update_id)
 
     async def abandon(self, learner_key: str, entry: InboxEntry) -> None:
-        """Give up on a turn. A distress message is committed first, wherever its turn failed.
+        """Give up on a turn. A pending escalation is committed first, wherever its turn failed.
 
-        Whether the message is distress comes from its own text, the test `input_guard` applies,
-        never from the checkpoint: the thread outlives the turn, and a turn that failed before
-        `input_guard` ran has no classification of its own. The distress turn is rebuilt in the
-        checkpoint with its escalation and the safe reply, and `send` is marked not delivered, so
-        `commit` writes it as UNDELIVERED and inserts the escalation under its deterministic id.
-        A turn whose reply was already sent keeps its state and only runs `commit`. Nothing is
-        sent to the learner. A failure here propagates and the entry stays queued: acking it
-        would lose the escalation.
+        Two escalations can be pending. A distress message is known from its own text, the test
+        `input_guard` applies, never from the checkpoint: the thread outlives the turn, and a
+        turn that failed before `input_guard` ran has no classification of its own. Its turn is
+        rebuilt in the checkpoint with the escalation and the safe reply. A Sentinel ESCALATE is
+        known from the checkpoint of the same turn: the proposal `escalate` wrote, or, when
+        `escalate` itself failed, the turn's last review being ESCALATE, from which the proposal
+        is built here. That turn keeps its drafts and reviews and gets the fallback as its
+        reply. In both, `send` is marked
+        not delivered, so `commit` writes the reply as UNDELIVERED and inserts the escalation
+        under its deterministic id. A turn whose reply was already sent keeps its state and only
+        runs `commit`. A proposal left by an earlier turn is never used: `turn_input` clears it
+        and `same_turn` ignores that checkpoint. Nothing is sent to the learner. A failure here
+        propagates and the entry stays queued: acking it would lose the escalation.
         """
         config = {"configurable": {"thread_id": learner_key}}
-        view = ThreadView.from_snapshot(await self._graph.aget_state(config))
+        snapshot = await self._graph.aget_state(config)
+        view = ThreadView.from_snapshot(snapshot)
         same_turn = view.update_id == entry.update_id
         committed = same_turn and not view.tasks
-        if is_distress(entry.text) and not committed:
+        sentinel_pending = same_turn and sentinel_escalation(snapshot.values) is not None
+        distress = is_distress(entry.text)
+        if (distress or sentinel_pending) and not committed:
             if not (same_turn and reply_sent(Resume(), view)):
                 await self._graph.aupdate_state(
                     config,
-                    {
-                        **turn_input(learner_key, entry.update_id, entry.text),
-                        "input_outcome": "distress",
-                        "escalation": distress_proposal(),
-                        "reply_text": self._safe_reply,
-                    },
+                    self._undelivered_reply(learner_key, entry, distress, snapshot.values),
                     as_node="send",
                 )
             crashpoint("after_abandon_undelivered", entry.update_id)
@@ -136,6 +157,24 @@ class TurnRunner:
                 entry.update_id,
             )
         await self._inbox.abandon(learner_key, entry)
+
+    def _undelivered_reply(
+        self, learner_key: str, entry: InboxEntry, distress: bool, values: TurnState
+    ) -> TurnState:
+        if distress:
+            return {
+                **turn_input(learner_key, entry.update_id, entry.text),
+                "input_outcome": "distress",
+                "escalation": distress_proposal(),
+                "reply_text": self._safe_reply,
+                "reply_source": "fixed",
+            }
+        return {
+            "escalation": sentinel_escalation(values),
+            "reply_text": self._fallback,
+            "reply_source": "fixed",
+            "delivered": False,
+        }
 
     async def recover_all(self) -> None:
         for learner_key in await self._inbox.learners():

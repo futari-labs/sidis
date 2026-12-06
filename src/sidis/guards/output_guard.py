@@ -37,7 +37,8 @@ def violations(text: str, learner_key: str, max_chars: int) -> list[str]:
 def make_output_guard(max_chars: int, fallback_text: str) -> Callable[[TurnState], TurnState]:
     def output_guard(state: TurnState) -> TurnState:
         drafts = state["drafts"]
-        candidate = drafts[-1]["text"] if drafts else state["reply_text"]
+        fixed = state.get("reply_source") == "fixed" or not drafts
+        candidate = state["reply_text"] if fixed else drafts[-1]["text"]
         broken = violations(candidate, state["learner_key"], max_chars)
         if broken:
             log.warning(
@@ -46,7 +47,7 @@ def make_output_guard(max_chars: int, fallback_text: str) -> Callable[[TurnState
                 state["learner_key"],
                 state["update_id"],
             )
-            return {"reply_text": fallback_text}
-        return {"reply_text": candidate}
+            return {"reply_text": fallback_text, "reply_source": "fixed"}
+        return {"reply_text": candidate, "reply_source": "fixed" if fixed else "draft"}
 
     return output_guard

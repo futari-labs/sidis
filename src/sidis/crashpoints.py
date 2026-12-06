@@ -9,6 +9,7 @@ CrashPoint = Literal[
     "after_input_checkpoint",
     "mid_graph",
     "after_alert_human",
+    "after_escalate",
     "during_send",
     "after_send",
     "after_commit_tx",
