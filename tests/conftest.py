@@ -7,6 +7,7 @@ import redis.asyncio as aioredis
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 from tools.live import dbenv
 
+from sidis.crashpoints import TEST_MARKERS_ENV_VAR
 from sidis.db.engine import make_engine, make_sessions
 from sidis.db.session import Role, role_url
 from tests.acl import ROLES, AclGuard, Scope, serialize_cluster_changes
@@ -20,6 +21,12 @@ RUN_SCOPE = Scope(ROLES, TEST_DB, prefix=os.path.commonprefix(ROLES))
 def pytest_configure(config: pytest.Config) -> None:
     serialize_cluster_changes()
     config.pluginmanager.register(AclGuard(RUN_SCOPE), "acl-guard")
+
+
+@pytest.fixture(autouse=True)
+def test_markers_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Most tests use the stub markers as fixtures. tests/guards/test_markers.py unsets this."""
+    monkeypatch.setenv(TEST_MARKERS_ENV_VAR, "1")
 
 
 @pytest.fixture(scope="session")

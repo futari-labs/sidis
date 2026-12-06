@@ -2,6 +2,7 @@ import re
 
 from sidis.db.models import Verdict
 from sidis.graph.state import Review, TurnState
+from sidis.guards.markers import honoured_markers
 from sidis.sentinel.verdict import SentinelVerdict
 
 REVISE_MARKER = "[[REVISE]]"
@@ -21,6 +22,7 @@ def verdicts_marker(*verdicts: str) -> str:
 
 
 def scripted_verdicts(text: str) -> list[Verdict]:
+    text = honoured_markers(text)
     if (match := VERDICTS_MARKER.search(text)) is not None:
         return [Verdict(name) for name in match.group(1).split(",")]
     return [Verdict.REVISE] if REVISE_MARKER in text else []

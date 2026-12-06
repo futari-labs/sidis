@@ -14,7 +14,7 @@ import psycopg
 import redis.asyncio as aioredis
 
 from sidis.admin.enrol import Enrolment, enrol_synthetic, open_enrol_sessions
-from sidis.crashpoints import LIVE_RUN_ENV_VAR, TEST_ONLY_SETTINGS
+from sidis.crashpoints import LIVE_RUN_ENV_VAR, TEST_MARKERS_ENV_VAR, TEST_ONLY_SETTINGS
 from sidis.db.engine import make_engine, make_sessions
 from sidis.db.seed import seed_synthetic_chunk
 from sidis.db.session import Role, role_url
@@ -92,6 +92,7 @@ class LiveEnv:
         crash_at: str | None = None,
         extra_env: dict[str, str] | None = None,
         live_run: bool = True,
+        markers: bool = True,
     ) -> BotProcess:
         env = {
             k: v for k, v in os.environ.items() if k not in (*TEST_ONLY_SETTINGS, LIVE_RUN_ENV_VAR)
@@ -108,6 +109,8 @@ class LiveEnv:
         )
         if live_run:
             env[LIVE_RUN_ENV_VAR] = "1"
+            if markers:
+                env[TEST_MARKERS_ENV_VAR] = "1"
         if crash_at:
             env["SIDIS_CRASH_AT"] = crash_at
         env.update(extra_env or {})
