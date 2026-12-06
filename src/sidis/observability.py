@@ -19,6 +19,7 @@ from langfuse import Langfuse
 from langfuse.langchain import CallbackHandler
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sentry_sdk.integrations.anthropic import AnthropicIntegration
 from sentry_sdk.integrations.logging import LoggingIntegration
 
 REDACTED = "[redacted]"
@@ -128,6 +129,7 @@ def init_observability(settings: ObservabilitySettings) -> Observability:
             max_breadcrumbs=0,
             before_send=scrub_sentry_event,
             integrations=[LoggingIntegration(level=None, event_level=logging.ERROR)],
+            disabled_integrations=[AnthropicIntegration()],
             data_collection={
                 "user_info": False,
                 "http_bodies": [],
