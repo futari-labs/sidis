@@ -2,6 +2,7 @@
 
 import importlib.util
 import os
+import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -135,10 +136,14 @@ def test_audit_reason_made_only_of_tabs_or_newlines_is_rejected_by_the_database(
 
 def test_the_database_and_str_strip_call_the_same_characters_blank(database_url: str) -> None:
     with psycopg.connect(f"dbname={TEST_DB}") as conn:
+        (expression,) = conn.execute(
+            "SELECT pg_get_expr(conbin, conrelid) FROM pg_constraint "
+            "WHERE conname = 'ck_audit_reason_not_blank'"
+        ).fetchone()
+        one_character = re.sub(r"\breason\b", "chr(cp)", expression)
         rows = conn.execute(
             "SELECT cp FROM generate_series(1, 1114111) AS cp "
-            "WHERE cp NOT BETWEEN 55296 AND 57343 AND NOT (chr(cp) ~ %s)",
-            (f"[^{WHITESPACE}]",),
+            f"WHERE cp NOT BETWEEN 55296 AND 57343 AND NOT ({one_character})"
         ).fetchall()
     blank_in_database = {cp for (cp,) in rows}
     blank_in_python = {
