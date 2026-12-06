@@ -110,6 +110,7 @@ def make_input_guard(max_chars: int) -> Callable[[TurnState], TurnState]:
             "drafts": [],
             "reviews": [],
             "reply_text": "",
+            "reply_source": "draft",
             "escalation": None,
             "chunk_id": None,
             "input_outcome": outcome,
