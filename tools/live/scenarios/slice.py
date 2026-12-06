@@ -47,6 +47,9 @@ async def slice_happy() -> list[Check]:
         env.fake.inject(outsider, "let me in")
         await env.fake.wait_until(lambda: len(env.fake.sent_messages()) >= 3, 15)
         await asyncio.sleep(SETTLE_SECONDS)
+        # Telegram never redelivers a confirmed update, so this stresses the seen key past what
+        # the Bot API does. It stays because it is the only check that a replay is dropped after
+        # its first run finished. The unconfirmed redelivery that really happens is slice_restart.
         env.fake.inject_raw(
             {
                 "update_id": b1,

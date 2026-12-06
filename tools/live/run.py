@@ -9,7 +9,7 @@ import traceback
 from pathlib import Path
 
 from tools.live import scenarios
-from tools.live.env import REPORT_DIR
+from tools.live.env import RECORDED_CALLS, REPORT_DIR
 from tools.live.registry import REGISTRY
 
 
@@ -25,6 +25,7 @@ def write_report(report: dict, report_dir: Path) -> None:
 
 async def run_scenario(name: str, report_dir: Path = REPORT_DIR) -> dict:
     report: dict = {"scenario": name, "passed": False, "checks": [], "error": None}
+    RECORDED_CALLS.clear()
     started = time.monotonic()
     try:
         checks = await REGISTRY[name]()
@@ -33,6 +34,7 @@ async def run_scenario(name: str, report_dir: Path = REPORT_DIR) -> dict:
     except BaseException:
         report["error"] = traceback.format_exc()
     report["seconds"] = round(time.monotonic() - started, 2)
+    report["calls"] = list(RECORDED_CALLS)
     write_report(report, report_dir)
     return report
 
