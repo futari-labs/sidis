@@ -16,6 +16,10 @@ approves every review past the end of the script. The real Sentinel ignores stud
 """
 
 
+def verdicts_marker(*verdicts: str) -> str:
+    return f"[[SIDIS_TEST_VERDICTS:{','.join(verdicts)}]]"
+
+
 def scripted_verdicts(text: str) -> list[Verdict]:
     if (match := VERDICTS_MARKER.search(text)) is not None:
         return [Verdict(name) for name in match.group(1).split(",")]
