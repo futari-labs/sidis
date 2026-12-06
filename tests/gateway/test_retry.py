@@ -18,7 +18,7 @@ from sidis.gateway.workers import Workers
 from sidis.guards.markers import DISTRESS_MARKER
 from sidis.sentinel.stub import verdicts_marker
 from tests.conftest import REDIS_PREFIX
-from tests.gateway.test_abandon import escalations
+from tests.gateway.test_abandon import Exited, escalations
 from tests.gateway.test_failure_logging import SECRET_TEXT
 from tests.graph.conftest import Harness, harness  # noqa: F401
 
@@ -438,10 +438,6 @@ async def test_commit_at_the_cap_is_bounded_and_never_sends_a_second_reply(
     assert await inbox.learners() == []
     assert await _turn_row_count(harness) == rows
     assert len(harness.delivered) == 1
-
-
-class Exited(Exception):
-    pass
 
 
 @pytest.mark.parametrize(
