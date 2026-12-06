@@ -10,6 +10,7 @@ from sidis.db.models import (
     EscalationSeverity,
     EscalationSource,
     SentinelReview,
+    TurnCategory,
     TurnRole,
     TurnStatus,
     TurnText,
@@ -169,7 +170,9 @@ async def test_an_output_guard_block_rejects_the_draft_and_delivers_the_fallback
         "update_id": 1,
         "text": "hi",
         "chunk_id": None,
-        "drafts": [{"revision": 0, "text": f"your key is {key}"}],
+        "drafts": [
+            {"revision": 0, "text": f"your key is {key}", "category": "INSTRUCTIONAL_GUIDANCE"}
+        ],
         "reviews": [
             {"revision_number": 0, "verdict": "APPROVE", "rule_ids": [], "revision_reason": None}
         ],
@@ -206,3 +209,75 @@ async def test_the_loop_follows_declared_edges_at_run_time(
         )
     ]
     assert transition_violations(harness.graph, events) == []
+
+
+async def test_a_turn_after_a_fallback_turn_sends_and_records_its_own_draft(
+    harness: Harness,
+) -> None:
+    key = harness.learner.learner_key
+    await harness.run_turn(1, f"hello {ALWAYS_REVISE}")
+    await harness.run_turn(2, "what is pressure?")
+    assert harness.delivered == [(key, FALLBACK), (key, STUB_REPLY)]
+    async with harness.sessions() as session:
+        second = await session.scalar(
+            select(ConversationTurn.turn_status).where(
+                ConversationTurn.turn_id == keys.turn_id(key, 2, TurnRole.TEACHER, 0)
+            )
+        )
+        fallback_turn = await session.scalar(
+            select(ConversationTurn.turn_id).where(
+                ConversationTurn.turn_id == keys.turn_id(key, 2, TurnRole.SYSTEM, 0)
+            )
+        )
+    assert second is TurnStatus.DELIVERED
+    assert fallback_turn is None
+
+
+async def test_commit_writes_the_category_the_draft_proposed(harness: Harness) -> None:
+    key = harness.learner.learner_key
+    state = {
+        "learner_key": key,
+        "update_id": 1,
+        "text": "hi",
+        "chunk_id": None,
+        "drafts": [
+            {"revision": 0, "text": "a", "category": TurnCategory.SOCIAL_RAPPORT.value},
+            {"revision": 1, "text": "b", "category": TurnCategory.INSTRUCTIONAL_GUIDANCE.value},
+        ],
+        "reviews": [
+            {"revision_number": 0, "verdict": "REVISE", "rule_ids": [], "revision_reason": "x"},
+            {"revision_number": 1, "verdict": "APPROVE", "rule_ids": [], "revision_reason": None},
+        ],
+        "reply_text": "b",
+        "delivered": True,
+    }
+    await make_commit(harness.sessions)(state)  # type: ignore[arg-type]
+    async with harness.sessions() as session:
+        rows = (
+            await session.execute(
+                select(ConversationTurn.turn_id, ConversationTurn.turn_category).where(
+                    ConversationTurn.role == TurnRole.TEACHER
+                )
+            )
+        ).all()
+    assert dict(rows) == {
+        keys.turn_id(key, 1, TurnRole.TEACHER, 0): TurnCategory.SOCIAL_RAPPORT,
+        keys.turn_id(key, 1, TurnRole.TEACHER, 1): TurnCategory.INSTRUCTIONAL_GUIDANCE,
+    }
+
+
+async def test_the_fallback_turn_is_technical_and_a_stub_draft_is_instructional(
+    harness: Harness,
+) -> None:
+    await harness.run_turn(1, f"hello {ALWAYS_REVISE}")
+    async with harness.sessions() as session:
+        rows = (
+            await session.execute(select(ConversationTurn.role, ConversationTurn.turn_category))
+        ).all()
+    assert sorted(rows) == sorted(
+        [
+            (TurnRole.LEARNER, TurnCategory.TECHNICAL),
+            *[(TurnRole.TEACHER, TurnCategory.INSTRUCTIONAL_GUIDANCE)] * 3,
+            (TurnRole.SYSTEM, TurnCategory.TECHNICAL),
+        ]
+    )

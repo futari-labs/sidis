@@ -100,7 +100,7 @@ def make_commit(
                         chunk_id,
                         TurnRole.TEACHER,
                         status,
-                        TurnCategory.INSTRUCTIONAL_GUIDANCE,
+                        TurnCategory(draft["category"]),
                     )
                 )
                 texts.append(

@@ -4,6 +4,8 @@ from typing import Literal, NotRequired, TypedDict
 class Draft(TypedDict):
     revision: int
     text: str
+    category: str
+    """The Teacher's own label, a `TurnCategory` value. `commit` writes it as given."""
 
 
 class Review(TypedDict):

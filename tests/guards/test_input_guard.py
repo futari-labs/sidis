@@ -115,6 +115,7 @@ def test_input_guard_resets_the_turn_and_wraps_the_text() -> None:
     assert update["drafts"] == [] and update["reviews"] == []
     assert update["escalation"] is None
     assert update["reply_text"] == ""
+    assert update["reply_source"] == "draft"
     assert update["input_outcome"] == "ok"
     assert update["data_text"] == wrap_student_message("abcdefghij", 5)
     assert "abcdefghij" not in update["data_text"]

@@ -19,6 +19,7 @@ from sidis.db.models import (
 from sidis.gateway.inbox import Inbox
 from sidis.prompts import load_fixed_reply
 from sidis.sentinel.stub import verdicts_marker
+from sidis.teacher.stub import STUB_REPLY
 from tests.conftest import REDIS_PREFIX
 from tests.gateway.test_abandon import entry, escalations, runner_for
 from tests.gateway.test_abandon_paths import FAULT_ENV, drain
@@ -27,6 +28,7 @@ from tests.graph.conftest import Harness, harness  # noqa: F401
 FALLBACK = load_fixed_reply("fallback").text
 ESCALATE = f"hello {verdicts_marker('ESCALATE')}"
 REVISE_THEN_ESCALATE = f"hello {verdicts_marker('REVISE', 'ESCALATE')}"
+REVISE_REVISE_ESCALATE = f"hello {verdicts_marker('REVISE', 'REVISE', 'ESCALATE')}"
 ALWAYS_REVISE = f"hello {verdicts_marker('REVISE', 'REVISE', 'REVISE')}"
 
 
@@ -47,9 +49,11 @@ async def review_ids(sessions: async_sessionmaker) -> set:
         return set(await session.scalars(select(SentinelReview.review_id)))
 
 
-@pytest.mark.parametrize("node", ["fallback", "output_guard", "send", "commit"])
+@pytest.mark.parametrize("node", ["escalate", "fallback", "output_guard", "send", "commit"])
 @pytest.mark.parametrize(
-    ("text", "revision"), [(ESCALATE, 0), (REVISE_THEN_ESCALATE, 1)], ids=["first", "second"]
+    ("text", "revision"),
+    [(ESCALATE, 0), (REVISE_THEN_ESCALATE, 1), (REVISE_REVISE_ESCALATE, 2)],
+    ids=["draft0", "draft1", "draft2"],
 )
 async def test_an_escalated_turn_that_fails_after_escalate_yields_exactly_one_item(
     harness: Harness,  # noqa: F811
@@ -74,16 +78,17 @@ async def test_an_escalated_turn_that_fails_after_escalate_yields_exactly_one_it
     reply = TurnStatus.DELIVERED if node == "commit" else TurnStatus.UNDELIVERED
     rows = await bodies(harness.sessions)
     assert (TurnRole.SYSTEM, reply, FALLBACK) in rows
+    drafts = [STUB_REPLY if n == 0 else f"{STUB_REPLY} (revision {n})" for n in range(revision + 1)]
     assert {row for row in rows if row[0] is TurnRole.TEACHER} == {
-        (TurnRole.TEACHER, TurnStatus.REJECTED, body)
-        for body in {row[2] for row in rows if row[0] is TurnRole.TEACHER}
+        (TurnRole.TEACHER, TurnStatus.REJECTED, body) for body in drafts
     }
+    assert len(rows) == len(drafts) + 2
     assert len(harness.delivered) == (1 if node == "commit" else 0)
     assert await inbox.learners() == []
 
 
-@pytest.mark.parametrize("node", ["input_guard", "load_state", "teacher", "sentinel", "escalate"])
-async def test_a_turn_that_fails_before_the_proposal_exists_commits_nothing(
+@pytest.mark.parametrize("node", ["input_guard", "load_state", "teacher", "sentinel"])
+async def test_a_turn_that_fails_before_its_review_exists_commits_nothing(
     harness: Harness,  # noqa: F811
     redis_client: aioredis.Redis,
     monkeypatch: pytest.MonkeyPatch,
@@ -162,3 +167,26 @@ async def test_abandon_does_not_read_an_earlier_updates_proposal_as_its_own(
     await runner.abandon(key, entry(2, "what is pressure?"))
     assert await escalations(harness.sessions) == []
     assert await bodies(harness.sessions) == set()
+
+
+async def test_a_learners_second_escalated_turn_that_fails_at_escalate_gets_its_own_item(
+    harness: Harness,  # noqa: F811
+    redis_client: aioredis.Redis,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert harness.learner is not None
+    key = harness.learner.learner_key
+    inbox = Inbox(redis_client, REDIS_PREFIX, 10)
+    runner = runner_for(harness, inbox)
+    await harness.run_turn(1, ESCALATE)
+    monkeypatch.setenv(FAULT_ENV, "2:9:escalate")
+    await inbox.receive(key, entry(2, ESCALATE))
+    await drain(inbox, runner, key)
+    items = await escalations(harness.sessions)
+    assert {item.escalation_id for item in items} == {
+        keys.escalation_id(key, update_id, EscalationSource.SENTINEL_ESCALATE.value)
+        for update_id in (1, 2)
+    }
+    assert {item.review_id for item in items} == {keys.review_id(key, n, 0) for n in (1, 2)}
+    assert len(items) == 2
+    assert await inbox.learners() == []

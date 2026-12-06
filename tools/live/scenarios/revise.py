@@ -315,7 +315,7 @@ async def escalate_abandon() -> list[Check]:
 async def escalate_abandon_at_each_node() -> list[Check]:
     """An escalated turn that fails at a later node still ends with one item."""
     checks: list[Check] = []
-    for node in ("fallback", "output_guard", "send"):
+    for node in ("escalate", "fallback", "output_guard", "send"):
         async with live_env(f"escalate_abandon_{node}") as env:
             learner = await env.enrol("A")
             fault = f"{UPDATE_ID}:9:{node}"
