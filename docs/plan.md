@@ -45,9 +45,10 @@ After the 16 buildable PRs land:
 | 29 | `anthropic` | no | no | 06 |
 | 30 | `db-hygiene` | no | no | 02 |
 | 31 | `hygiene` | no | no | 24 |
+| 32 | `independent-performance` | no | no | 30 |
 | 14 to 22 | blocked PRs | see [Blocked PRs](#blocked-prs) | | |
 
-PR 13 was added after the first draft. PRs 23, 24, and 25 were added on 2026-12-05 from issues #6 to #12. Each keeps its id so that the other ids stay stable. PR 13 lands before 09. PR 23 lands before 02, because 02 adds the first CHECK constraints and 23 keeps their violation details out of the log. PR 25 lands after 02 so that its migration stacks on 02's, and it takes the next place in the safety chain, before 10. PR 26 was added on 2026-12-05 from issue #33 at the operator's request. It lands after 24, which owns `src/sidis/gateway/recovery.py` until it merges. PR 27 was added on 2026-12-05 from issue #37 at the operator's request. It takes the next place in the safety chain, after 10 and before 11. PRs 28 to 31 were added on 2026-12-06 at the operator's request, after PR 12 merged: 28 from issue #43, takes the next place in the safety chain; 29 adds the provider adapter the operator chose; 30 and 31 close the small issues #11, #17, #18, #22, #26 and #27. 29, 30 and 31 run in parallel with 28.
+PR 13 was added after the first draft. PRs 23, 24, and 25 were added on 2026-12-05 from issues #6 to #12. Each keeps its id so that the other ids stay stable. PR 13 lands before 09. PR 23 lands before 02, because 02 adds the first CHECK constraints and 23 keeps their violation details out of the log. PR 25 lands after 02 so that its migration stacks on 02's, and it takes the next place in the safety chain, before 10. PR 26 was added on 2026-12-05 from issue #33 at the operator's request. It lands after 24, which owns `src/sidis/gateway/recovery.py` until it merges. PR 27 was added on 2026-12-05 from issue #37 at the operator's request. It takes the next place in the safety chain, after 10 and before 11. PRs 28 to 31 were added on 2026-12-06 at the operator's request, after PR 12 merged: 28 from issue #43, takes the next place in the safety chain; 29 adds the provider adapter the operator chose; 30 and 31 close the small issues #11, #17, #18, #22, #26 and #27. 29, 30 and 31 run in parallel with 28. PR 32 was added on 2026-12-06 from the operator's decision on PR 30's verdict (https://github.com/futari-labs/sidis/pull/46#issuecomment-7454425252). It lands after 30, which added the HIGH-assistance rule it replaces.
 
 The operator merges every PR. "Operator review before merge" means the PR also waits for the operator's review of the change itself, as the playbook requires for interaction changes and safety-critical PRs.
 
@@ -117,6 +118,7 @@ A PR that needs a file outside its row stops and reports the conflict. Shared re
 | 29 | `src/sidis/llm.py`, the provider settings in `src/sidis/config.py` and `.env.example`, `pyproject.toml`, `uv.lock`, `tests/test_llm.py`, `tools/live/anthropic_smoke.py` |
 | 30 | `alembic/versions/` (new migrations only), `src/sidis/db/rules.py`, `src/sidis/db/models/`, `tests/db/` |
 | 31 | `tools/live/` (temp workdirs, report call lists, `slice_happy`), `src/sidis/prompts.py`, `src/sidis/gateway/turns.py` and `src/sidis/gateway/recovery.py` (cap edge cases), `scripts/setup.sh`, `docs/ops.md`, `tests/` |
+| 32 | `alembic/versions/0010_*`, `src/sidis/db/rules.py`, `src/sidis/db/models/learner_tables.py`, `tests/db/`, `docs/plan.md` |
 | 12 | `src/sidis/sentinel/`, `src/sidis/graph/` (revise loop, fallback, escalate), `src/sidis/graph/commit.py` (review and draft rows), `tests/graph/`, `tools/live/scenarios/revise.py` |
 
 ## How every PR is verified
@@ -564,6 +566,16 @@ A crash inside the `commit` transaction rolls the transaction back, so recovery 
 - [ ] **Unit.** One test per item.
 - [ ] **Live.** Every existing scenario passes, and `retry` covers the cap cases.
 - [ ] **Perf.** n/a for the reply path; the cap changes run only at the cap.
+- [ ] **Review gate.** No interaction change.
+
+### 32 `independent-performance`
+
+- [ ] **Depends on.** 30 merged. Comes from the operator's decision on PR 30's verdict: independent performance means no assistance at all, as `docs/specs/schema.md` defines it ("Whether evaluated response required no assistance on that task").
+- [ ] **Change.** Migration 0010 adds `ck_evidence_independent_means_unassisted` on `competence_evidence`: `NOT independent_performance OR assistance_level = 'NONE'`. It counts violating rows first and stops with the count, changing nothing. The model declares the same expression. `rules.py` flags `independent_performance` true with any assistance other than NONE, replacing the HIGH-only check. The rule functions stay unwired.
+- [ ] **Result you see.** No change in what the bot does.
+- [ ] **Unit.** Rules and database agree on all eight combinations of `independent_performance` and `assistance_level`; 0010 refuses on a violating row and upgrades, downgrades and upgrades clean; the model and migration use one expression.
+- [ ] **Live.** Every existing scenario passes.
+- [ ] **Perf.** n/a. No change on the reply path.
 - [ ] **Review gate.** No interaction change.
 
 ## Blocked PRs

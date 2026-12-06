@@ -14,8 +14,8 @@ from alembic.config import Config
 from sqlalchemy.exc import DBAPIError
 from tools.live import dbenv
 
-from sidis.db.models import LearnerChunkState
-from sidis.db.models.learner_tables import WHITESPACE
+from sidis.db.models import CompetenceEvidence, LearnerChunkState
+from sidis.db.models.learner_tables import INDEPENDENT_MEANS_UNASSISTED, WHITESPACE
 from tests.conftest import TEST_DB
 
 SESSION_ID = "00000000-0000-0000-0000-000000000001"
@@ -160,3 +160,83 @@ def test_chunk_state_version_has_the_server_default_the_migration_gives_it() -> 
     default = LearnerChunkState.__table__.c.version.server_default
     assert default is not None
     assert default.arg == "1"
+
+
+def test_the_model_and_the_migration_use_the_same_independent_performance_expression() -> None:
+    constraint = {c.name: c for c in CompetenceEvidence.__table__.constraints}[
+        "ck_evidence_independent_means_unassisted"
+    ]
+    migrated = migration("0010_independent_means_unassisted.py")
+    assert str(constraint.sqltext) == migrated.EXPRESSION == INDEPENDENT_MEANS_UNASSISTED
+    assert constraint.name == migrated.NAME
+
+
+def seed_evidence(conn: psycopg.Connection, assistance: str) -> None:
+    conn.execute("INSERT INTO learner (learner_key) VALUES ('syn_ip') ON CONFLICT DO NOTHING")
+    conn.execute(
+        "INSERT INTO learning_chunk (chunk_id, objective_id, rubric_version, rubric_criteria_json, "
+        "sequence_no, approved_resource_refs) VALUES ('c_ip', 'o', 'syn', '{}', 1, '[]') "
+        "ON CONFLICT DO NOTHING"
+    )
+    conn.execute(
+        "INSERT INTO session (session_id, learner_key) VALUES (%s, 'syn_ip') "
+        "ON CONFLICT DO NOTHING",
+        (SESSION_ID,),
+    )
+    conn.execute(
+        "INSERT INTO conversation_turn (turn_id, session_id, chunk_id, role, turn_status, "
+        "turn_category, pedagogically_relevant, content_ref) VALUES "
+        "(%s, %s, 'c_ip', 'LEARNER', 'DELIVERED', 'INSTRUCTIONAL_GUIDANCE', false, 'r') "
+        "ON CONFLICT DO NOTHING",
+        (AUDIT_ID, SESSION_ID),
+    )
+    conn.execute(
+        "INSERT INTO competence_evidence (evidence_id, learner_key, chunk_id, source_turn_id, "
+        "evidence_phase, rubric_version, competence_level, competence_status, "
+        "independent_performance, assistance_level, criterion_results_json) VALUES "
+        "(gen_random_uuid(), 'syn_ip', 'c_ip', %s, 'EVALUATION', 'syn', 2, 'EVALUATED', "
+        "true, %s, '{}')",
+        (AUDIT_ID, assistance),
+    )
+
+
+def constraint_names(name: str) -> set[str]:
+    with psycopg.connect(f"dbname={name}") as conn:
+        rows = conn.execute(
+            "SELECT conname FROM pg_constraint WHERE conrelid = 'competence_evidence'::regclass"
+        ).fetchall()
+    return {r[0] for r in rows}
+
+
+def test_0010_stops_on_a_violating_row_and_changes_nothing() -> None:
+    with scratch_database("indep_rows") as (name, cfg):
+        command.upgrade(cfg, "0009")
+        with psycopg.connect(f"dbname={name}", autocommit=True) as conn:
+            seed_evidence(conn, "NONE")
+            seed_evidence(conn, "MODERATE")
+            seed_evidence(conn, "HIGH")
+        with pytest.raises(DBAPIError) as stopped:
+            command.upgrade(cfg, "0010")
+        assert "0010 cannot add ck_evidence_independent_means_unassisted: 2 row(s)" in str(
+            stopped.value
+        )
+        with psycopg.connect(f"dbname={name}") as conn:
+            assert conn.execute("SELECT version_num FROM alembic_version").fetchone() == ("0009",)
+            assert conn.execute("SELECT count(*) FROM competence_evidence").fetchone() == (3,)
+        assert "ck_evidence_independent_means_unassisted" not in constraint_names(name)
+
+
+def test_0010_upgrades_downgrades_and_upgrades_again() -> None:
+    with scratch_database("indep_rt") as (name, cfg):
+        command.upgrade(cfg, "0009")
+        with psycopg.connect(f"dbname={name}", autocommit=True) as conn:
+            seed_evidence(conn, "NONE")
+        command.upgrade(cfg, "0010")
+        assert "ck_evidence_independent_means_unassisted" in constraint_names(name)
+        command.downgrade(cfg, "0009")
+        assert "ck_evidence_independent_means_unassisted" not in constraint_names(name)
+        command.upgrade(cfg, "0010")
+        assert "ck_evidence_independent_means_unassisted" in constraint_names(name)
+        with psycopg.connect(f"dbname={name}") as conn:
+            with pytest.raises(psycopg.errors.CheckViolation, match="independent_means"):
+                seed_evidence(conn, "LOW")

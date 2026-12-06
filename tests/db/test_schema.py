@@ -50,6 +50,8 @@ from sidis.db.models import (
     TurnStatus,
     Verdict,
 )
+from sidis.db.models.records import CompetenceEvidenceData
+from sidis.db.rules import check_evidence
 
 NOW = datetime(2026, 12, 5, 12, 0, tzinfo=UTC)
 LEARNER = "syn_schema"
@@ -226,6 +228,7 @@ GOOD_ROWS: list[Callable[[], Any]] = [
         last_evidence_id=None,
     ),
     lambda: chunk_state(learner_state=LearnerState.DEMONSTRATED),
+    lambda: evidence(independent_performance=False, assistance_level=AssistanceLevel.HIGH),
     lambda: cue(),
     lambda: audit(),
     lambda: escalation(),
@@ -260,6 +263,14 @@ BAD_ROWS: list[tuple[str, Callable[[], Any]]] = [
     (
         "ck_evidence_not_assessed_has_no_level",
         lambda: evidence(competence_status=CompetenceStatus.NOT_ASSESSED, competence_level=0),
+    ),
+    *(
+        (
+            "ck_evidence_independent_means_unassisted",
+            lambda level=level: evidence(independent_performance=True, assistance_level=level),
+        )
+        for level in AssistanceLevel
+        if level is not AssistanceLevel.NONE
     ),
     ("ck_state_level_range", lambda: chunk_state(competence_level=4)),
     (
@@ -317,6 +328,31 @@ async def test_bad_row_is_rejected_by_its_constraint(
     seeded: async_sessionmaker, constraint: str, make: Callable[[], Any]
 ) -> None:
     assert await rejected_by(seeded, make()) == constraint
+
+
+@pytest.mark.parametrize("assistance", list(AssistanceLevel))
+@pytest.mark.parametrize("independent", [True, False])
+async def test_rules_and_database_agree_on_independent_performance(
+    seeded: async_sessionmaker, independent: bool, assistance: AssistanceLevel
+) -> None:
+    row = evidence(independent_performance=independent, assistance_level=assistance)
+    data = CompetenceEvidenceData(
+        evidence_id=row.evidence_id,
+        learner_key=row.learner_key,
+        chunk_id=row.chunk_id,
+        competence_level=row.competence_level,
+        competence_status=row.competence_status,
+        independent_performance=independent,
+        assistance_level=assistance,
+    )
+    try:
+        await insert(seeded, row)
+        accepted = True
+    except IntegrityError as error:
+        assert error.orig.diag.constraint_name == "ck_evidence_independent_means_unassisted"
+        accepted = False
+    assert accepted == (check_evidence(data) == [])
+    assert accepted == (not independent or assistance is AssistanceLevel.NONE)
 
 
 async def test_only_one_state_row_per_learner_and_chunk(seeded: async_sessionmaker) -> None:
