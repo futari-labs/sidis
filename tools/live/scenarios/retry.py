@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from sidis.crashpoints import FAIL_TURN_ENV_VAR
+from sidis.gateway.turns import COMMIT_EXTRA_ATTEMPTS
 from tools.live.checks import node_runs, row_count, telegram_id_leaks
 from tools.live.env import REDIS_URL, Check, LiveEnv, live_env
 from tools.live.registry import scenario
@@ -11,6 +12,7 @@ from tools.live.registry import scenario
 SETTLE_SECONDS = 1.5
 CRASH_EXIT = 137
 ABANDON_LINE = "turn abandoned"
+COMMIT_ABANDON_LINE = "commit abandoned after reply sent"
 FAILED_LINE = "turn failed learner="
 FAIL_FOREVER = 99
 MAX_ATTEMPTS = 4
@@ -317,6 +319,88 @@ async def commit_at_cap_run() -> list[Check]:
         ]
 
 
+async def complete_at_cap_run() -> list[Check]:
+    async with live_env("complete_at_cap") as env:
+        a = await env.enrol("A")
+        await env.redis.set(f"{env.redis_prefix}attempts:1", MAX_ATTEMPTS - 1, ex=3600)
+        env.fake.inject(a.telegram_user_id, TEXT_ONE, 1)
+        first = env.start_bot(crash_at="before_inbox_ack:1")
+        code = await first.wait_exit(30)
+        env.start_bot()
+        await env.fake.wait_until(lambda: len(env.fake.calls_to("getUpdates")) > 1, 15)
+        await wait_log(env, "decision=Complete", within=15)
+        await asyncio.sleep(SETTLE_SECONDS)
+        return [
+            Check(
+                "complete at cap: the first process died before the ack",
+                code == CRASH_EXIT,
+                str(code),
+            ),
+            Check(
+                "complete at cap: the restart acks the turn and writes no abandon line",
+                ABANDON_LINE not in env.log_text()
+                and await inbox_length(env, a.learner_key) == 0
+                and await env.redis.get(f"{env.redis_prefix}attempts:1") is None,
+            ),
+            Check(
+                "complete at cap: one reply, one set of rows",
+                len(env.fake.sent_to(a.telegram_user_id)) == 1
+                and row_count(env, "learner_turns", a.learner_key) == 1
+                and row_count(env, "teacher_turns", a.learner_key) == 1,
+            ),
+            *env.unexpected_crashes(),
+        ]
+
+
+async def commit_loop_bound_run() -> list[Check]:
+    async with live_env("commit_loop_bound") as env:
+        a = await env.enrol("A")
+        await env.redis.set(f"{env.redis_prefix}attempts:1", MAX_ATTEMPTS - 1, ex=3600)
+        env.fake.inject(a.telegram_user_id, TEXT_ONE, 1)
+        first = env.start_bot(crash_at="after_send:1")
+        codes = [await first.wait_exit(30)]
+        for _ in range(COMMIT_EXTRA_ATTEMPTS):
+            bot = env.start_bot(crash_at="after_commit_tx:1")
+            codes.append(await bot.wait_exit(30))
+        polls_before = len(env.fake.calls_to("getUpdates"))
+        env.start_bot()
+        await wait_log(env, COMMIT_ABANDON_LINE, within=30)
+        await env.fake.wait_until(lambda: len(env.fake.calls_to("getUpdates")) > polls_before, 15)
+        env.fake.inject(a.telegram_user_id, TEXT_TWO, 2)
+        await env.fake.wait_until(lambda: len(env.fake.sent_to(a.telegram_user_id)) >= 2, 20)
+        await asyncio.sleep(SETTLE_SECONDS)
+        sends = env.fake.sent_to(a.telegram_user_id)
+        return [
+            Check(
+                "commit loop: every process before the last died, in send or in commit",
+                codes == [CRASH_EXIT] * (1 + COMMIT_EXTRA_ATTEMPTS),
+                str(codes),
+            ),
+            Check(
+                "commit loop: u1 gets one distinct abandon line at the second bound",
+                env.log_text().count(COMMIT_ABANDON_LINE) == 1
+                and f"{COMMIT_ABANDON_LINE} learner={a.learner_key} update_id=1 attempts=7"
+                in env.log_text()
+                and ABANDON_LINE not in env.log_text(),
+            ),
+            Check(
+                "commit loop: the last process polls and answers u2",
+                len(env.fake.calls_to("getUpdates")) > polls_before
+                and len(sends) == 2
+                and sends[1].t > env.fake.handed_at[2],
+                str(len(sends)),
+            ),
+            Check(
+                "commit loop: u1 was replied to once and its rows exist once",
+                len([c for c in sends if c.t < env.fake.handed_at[2]]) == 1
+                and row_count(env, "learner_turns", a.learner_key) == 2
+                and row_count(env, "teacher_turns", a.learner_key) == 2,
+            ),
+            Check("commit loop: A's inbox is empty", await inbox_length(env, a.learner_key) == 0),
+            *env.unexpected_crashes(),
+        ]
+
+
 async def redis_error_run() -> list[Check]:
     async with live_env("redis_error") as env, redis_fault_proxy() as proxy:
         a = await env.enrol("A")
@@ -390,6 +474,8 @@ async def retry() -> list[Check]:
         crash_mid_retry_run,
         crash_loop_run,
         commit_at_cap_run,
+        complete_at_cap_run,
+        commit_loop_bound_run,
         redis_error_run,
         typing_on_recovery_run,
     ):

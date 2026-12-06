@@ -4,11 +4,13 @@ from collections.abc import Awaitable, Callable
 
 import pytest
 import redis.asyncio as aioredis
+from sqlalchemy import func, select
 
 from sidis.crashpoints import FAIL_TURN_ENV_VAR, turn_fault
+from sidis.db.models import ConversationTurn
 from sidis.gateway.inbox import Inbox, InboxEntry
 from sidis.gateway.recovery import Complete, Resume, Start, ThreadView, reply_pending
-from sidis.gateway.turns import TurnRunner
+from sidis.gateway.turns import COMMIT_EXTRA_ATTEMPTS, TurnRunner
 from sidis.gateway.workers import Workers
 from tests.conftest import REDIS_PREFIX
 from tests.gateway.test_failure_logging import SECRET_TEXT
@@ -352,6 +354,79 @@ async def test_recover_all_still_commits_a_delivered_reply_at_the_cap(
     assert len(harness.delivered) == delivered == 1
     config = {"configurable": {"thread_id": learner_key}}
     assert (await harness.graph.aget_state(config)).next == ()
+
+
+async def test_recover_all_only_acks_a_completed_turn_at_the_cap(
+    harness: Harness,  # noqa: F811
+    redis_client: aioredis.Redis,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    inbox = Inbox(redis_client, REDIS_PREFIX, 10)
+    learner_key = harness.learner.learner_key
+    runner = TurnRunner(harness.graph, inbox, harness.sessions, _no_typing, 4)
+    await inbox.receive(learner_key, entry(1))
+    await harness.run_turn(1, "hi")
+    for _ in range(4):
+        await inbox.begin_attempt(1)
+    await inbox.record_error(1, "RuntimeError")
+    caplog.set_level(logging.INFO)
+    await runner.recover_all()
+    assert not [r for r in caplog.records if "abandon" in r.getMessage()]
+    assert await inbox.learners() == []
+    assert await inbox.attempts(1) == 0
+    assert len(harness.delivered) == 1
+
+
+async def _turn_row_count(harness: Harness) -> int:  # noqa: F811
+    async with harness.sessions() as session:
+        return await session.scalar(select(func.count()).select_from(ConversationTurn)) or 0
+
+
+@pytest.mark.parametrize(
+    ("failures", "rows", "abandoned"),
+    [(0, 2, False), (COMMIT_EXTRA_ATTEMPTS - 1, 2, False), (COMMIT_EXTRA_ATTEMPTS, 0, True)],
+    ids=["clean", "clears-in-time", "never-clears"],
+)
+async def test_commit_at_the_cap_is_bounded_and_never_sends_a_second_reply(
+    harness: Harness,  # noqa: F811
+    redis_client: aioredis.Redis,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    failures: int,
+    rows: int,
+    abandoned: bool,
+) -> None:
+    inbox = Inbox(redis_client, REDIS_PREFIX, 10)
+    learner_key = harness.learner.learner_key
+    runner = TurnRunner(harness.graph, inbox, harness.sessions, _no_typing, 4)
+    await inbox.receive(learner_key, entry(1))
+    await _stop_before_commit(harness, learner_key, 1)
+    for _ in range(4):
+        await inbox.begin_attempt(1)
+    real_run = TurnRunner.run
+    runs: list[int] = []
+
+    async def killed_in_commit(self: TurnRunner, *args: object, **kwargs: object) -> None:
+        runs.append(1)
+        if len(runs) <= failures:
+            raise RuntimeError("process killed inside commit")
+        await real_run(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(TurnRunner, "run", killed_in_commit)
+    caplog.set_level(logging.INFO)
+    for _ in range(COMMIT_EXTRA_ATTEMPTS + 3):
+        await runner.recover_all()
+    lines = [r.getMessage() for r in caplog.records if "commit abandoned" in r.getMessage()]
+    assert lines == (
+        [f"commit abandoned after reply sent learner={learner_key} update_id=1 attempts=7"]
+        if abandoned
+        else []
+    )
+    assert not [r for r in caplog.records if "turn abandoned" in r.getMessage()]
+    assert len(runs) == min(failures + 1, COMMIT_EXTRA_ATTEMPTS)
+    assert await inbox.learners() == []
+    assert await _turn_row_count(harness) == rows
+    assert len(harness.delivered) == 1
 
 
 async def test_waiting_for_a_slot_does_not_use_an_attempt(redis_client: aioredis.Redis) -> None:
