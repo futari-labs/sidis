@@ -39,6 +39,7 @@ LEVEL_RANGE = "competence_level BETWEEN 0 AND 3"
 # Every character `str.isspace` accepts, so this CHECK and `transition_is_traceable` agree.
 WHITESPACE = r"\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000"
 NOT_ASSESSED_HAS_NO_LEVEL = "competence_status <> 'NOT_ASSESSED' OR competence_level IS NULL"
+INDEPENDENT_MEANS_UNASSISTED = "NOT independent_performance OR assistance_level = 'NONE'"
 
 
 def now_column() -> Mapped[datetime]:
@@ -68,6 +69,9 @@ class CompetenceEvidence(Base):
     __table_args__ = (
         CheckConstraint(LEVEL_RANGE, name="ck_evidence_level_range"),
         CheckConstraint(NOT_ASSESSED_HAS_NO_LEVEL, name="ck_evidence_not_assessed_has_no_level"),
+        CheckConstraint(
+            INDEPENDENT_MEANS_UNASSISTED, name="ck_evidence_independent_means_unassisted"
+        ),
     )
 
     evidence_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)

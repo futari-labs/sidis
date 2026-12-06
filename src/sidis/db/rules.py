@@ -44,6 +44,7 @@ class RuleId(StrEnum):
     REVISION_LIMIT = "REVISION_LIMIT"
     CONSENT_REQUIRED = "CONSENT_REQUIRED"
     TRANSITION_TRACEABLE = "TRANSITION_TRACEABLE"
+    INDEPENDENT_MEANS_UNASSISTED = "INDEPENDENT_MEANS_UNASSISTED"
 
 
 @dataclass(frozen=True)
@@ -107,10 +108,21 @@ def check_state(state: LearnerChunkStateData) -> list[Violation]:
     ]
 
 
+def independent_means_unassisted(evidence: CompetenceEvidenceData) -> list[Violation]:
+    """Independent performance means no assistance at all, as the evidence table's CHECK has it."""
+    if evidence.independent_performance and evidence.assistance_level is not AssistanceLevel.NONE:
+        return _fail(
+            RuleId.INDEPENDENT_MEANS_UNASSISTED,
+            f"independent performance with {evidence.assistance_level} assistance",
+        )
+    return []
+
+
 def check_evidence(evidence: CompetenceEvidenceData) -> list[Violation]:
     return [
         *competence_level_in_range(evidence.competence_level),
         *not_assessed_is_blank(evidence.competence_status, evidence.competence_level),
+        *independent_means_unassisted(evidence),
     ]
 
 
@@ -123,7 +135,7 @@ def demonstrated_is_supported(
 
     pass_level comes from the approved rubric, which this repo does not hold yet, so the caller
     supplies it and it must lie in 0 to 3. A NULL evidence level never satisfies it, even when
-    pass_level is 0. Independent performance with HIGH assistance is a contradiction, so it fails.
+    pass_level is 0. Independent performance with any assistance is a contradiction, so it fails.
     """
     if state.learner_state is not LearnerState.DEMONSTRATED:
         return []
@@ -146,8 +158,10 @@ def demonstrated_is_supported(
         problems.append(f"evidence level {evidence.competence_level} is below {pass_level}")
     if not evidence.independent_performance:
         problems.append("evidence is not independent performance")
-    elif evidence.assistance_level is AssistanceLevel.HIGH:
-        problems.append("evidence claims independent performance with HIGH assistance")
+    elif evidence.assistance_level is not AssistanceLevel.NONE:
+        problems.append(
+            f"evidence claims independent performance with {evidence.assistance_level} assistance"
+        )
     return [*out, *(Violation(rule, p) for p in problems)]
 
 

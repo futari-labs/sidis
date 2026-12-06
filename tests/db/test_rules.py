@@ -330,13 +330,22 @@ def test_pass_level_outside_0_to_3_is_a_violation() -> None:
         assert demonstrated_is_supported(demonstrated(), evidence(), pass_level=good) == []
 
 
-def test_independent_performance_with_high_assistance_does_not_support_demonstration() -> None:
-    contradictory = evidence(assistance_level=AssistanceLevel.HIGH)
-    assert rules_of(demonstrated_is_supported(demonstrated(), contradictory, PASS_LEVEL)) == {
-        RuleId.DEMONSTRATED_NEEDS_EVIDENCE
-    }
-    assisted = evidence(independent_performance=False, assistance_level=AssistanceLevel.HIGH)
-    assert demonstrated_is_supported(demonstrated(), assisted, PASS_LEVEL)
+def test_independent_performance_needs_no_assistance_at_all() -> None:
+    for level in AssistanceLevel:
+        claimed = evidence(independent_performance=True, assistance_level=level)
+        expected = set() if level is AssistanceLevel.NONE else {RuleId.INDEPENDENT_MEANS_UNASSISTED}
+        assert rules_of(check_evidence(claimed)) == expected, level
+        supported = demonstrated_is_supported(demonstrated(), claimed, PASS_LEVEL)
+        assert rules_of(supported) == (
+            set() if not expected else {RuleId.DEMONSTRATED_NEEDS_EVIDENCE}
+        )
+
+
+def test_without_independent_performance_every_assistance_level_is_allowed() -> None:
+    for level in AssistanceLevel:
+        assisted = evidence(independent_performance=False, assistance_level=level)
+        assert check_evidence(assisted) == [], level
+        assert demonstrated_is_supported(demonstrated(), assisted, PASS_LEVEL), level
 
 
 def test_an_open_session_puts_no_bound_on_a_cue_and_its_close_must_clamp_it() -> None:
