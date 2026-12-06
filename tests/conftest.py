@@ -6,6 +6,7 @@ import pytest
 import redis.asyncio as aioredis
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 from tools.live import dbenv
+from tools.live.env import REDIS_URL
 
 from sidis.crashpoints import TEST_MARKERS_ENV_VAR
 from sidis.db.engine import make_engine, make_sessions
@@ -90,7 +91,7 @@ async def role_sessions(
 
 @pytest.fixture
 async def redis_client() -> AsyncIterator[aioredis.Redis]:
-    client = aioredis.from_url("redis://127.0.0.1:6379/0", decode_responses=True)
+    client = aioredis.from_url(REDIS_URL, decode_responses=True)
     await delete_prefixed(client)
     yield client
     await delete_prefixed(client)

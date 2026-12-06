@@ -1,12 +1,13 @@
 import asyncio
 import os
+import shutil
 import signal
 import subprocess
 import sys
 import tempfile
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,9 @@ from tools.live import dbenv
 
 REPORT_DIR = dbenv.ROOT / "reports" / "live"
 REDIS_URL = os.environ.get("SIDIS_LIVE_REDIS_URL", "redis://127.0.0.1:6379/0")
+
+RECORDED_CALLS: list[dict[str, Any]] = []
+"""The raw fake-server call list of every environment closed since `run_scenario` cleared it."""
 
 
 @dataclass
@@ -162,6 +166,16 @@ class LiveEnv:
         for bot in self.bots:
             bot.stop()
         await self.fake.stop()
+        RECORDED_CALLS.append(
+            {
+                "label": self.label,
+                "calls": [asdict(call) for call in self.fake.calls],
+                "admin_calls": [asdict(call) for call in self.fake.admin.calls]
+                if self.fake.admin
+                else [],
+            }
+        )
+        shutil.rmtree(self.workdir, ignore_errors=True)
         async for key in self.redis.scan_iter(f"{self.redis_prefix}*"):
             await self.redis.delete(key)
         await self.redis.aclose()
@@ -185,10 +199,10 @@ async def live_env(label: str = "run") -> AsyncIterator[LiveEnv]:
         redis=aioredis.from_url(REDIS_URL, decode_responses=True),
         workdir=workdir,
     )
-    engine = make_engine(env.database_url)
-    await seed_synthetic_chunk(make_sessions(engine))
-    await engine.dispose()
     try:
+        engine = make_engine(env.database_url)
+        await seed_synthetic_chunk(make_sessions(engine))
+        await engine.dispose()
         yield env
     finally:
         await env.close()

@@ -2,15 +2,24 @@ import asyncio
 import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 
+from sidis.admin.enrol import Enrolment
 from sidis.crashpoints import FAIL_TURN_ENV_VAR
+from sidis.gateway.inbox import Inbox, InboxEntry
+from sidis.gateway.turns import COMMIT_EXTRA_ATTEMPTS
 from tools.live.checks import node_runs, row_count, telegram_id_leaks
 from tools.live.env import REDIS_URL, Check, LiveEnv, live_env
 from tools.live.registry import scenario
+from tools.live.scenarios.redteam import distress_fixture, escalation_rows
+from tools.live.scenarios.revise import ESCALATE
 
 SETTLE_SECONDS = 1.5
 CRASH_EXIT = 137
 ABANDON_LINE = "turn abandoned"
+COMMIT_ABANDON_LINE = "commit abandoned after reply sent"
+PENDING_LINE = "escalation pending, commit left to the worker"
+COMMITTED_LINE = "escalation committed for abandoned turn"
 FAILED_LINE = "turn failed learner="
 FAIL_FOREVER = 99
 MAX_ATTEMPTS = 4
@@ -317,6 +326,213 @@ async def commit_at_cap_run() -> list[Check]:
         ]
 
 
+async def complete_at_cap_run() -> list[Check]:
+    async with live_env("complete_at_cap") as env:
+        a = await env.enrol("A")
+        await env.redis.set(f"{env.redis_prefix}attempts:1", MAX_ATTEMPTS - 1, ex=3600)
+        env.fake.inject(a.telegram_user_id, TEXT_ONE, 1)
+        first = env.start_bot(crash_at="before_inbox_ack:1")
+        code = await first.wait_exit(30)
+        env.start_bot()
+        await env.fake.wait_until(lambda: len(env.fake.calls_to("getUpdates")) > 1, 15)
+        await wait_log(env, "decision=Complete", within=15)
+        await asyncio.sleep(SETTLE_SECONDS)
+        return [
+            Check(
+                "complete at cap: the first process died before the ack",
+                code == CRASH_EXIT,
+                str(code),
+            ),
+            Check(
+                "complete at cap: the restart acks the turn and writes no abandon line",
+                ABANDON_LINE not in env.log_text()
+                and await inbox_length(env, a.learner_key) == 0
+                and await env.redis.get(f"{env.redis_prefix}attempts:1") is None,
+            ),
+            Check(
+                "complete at cap: one reply, one set of rows",
+                len(env.fake.sent_to(a.telegram_user_id)) == 1
+                and row_count(env, "learner_turns", a.learner_key) == 1
+                and row_count(env, "teacher_turns", a.learner_key) == 1,
+            ),
+            *env.unexpected_crashes(),
+        ]
+
+
+async def commit_loop_bound_run() -> list[Check]:
+    async with live_env("commit_loop_bound") as env:
+        a = await env.enrol("A")
+        await env.redis.set(f"{env.redis_prefix}attempts:1", MAX_ATTEMPTS - 1, ex=3600)
+        env.fake.inject(a.telegram_user_id, TEXT_ONE, 1)
+        first = env.start_bot(crash_at="after_send:1")
+        codes = [await first.wait_exit(30)]
+        for _ in range(COMMIT_EXTRA_ATTEMPTS):
+            bot = env.start_bot(crash_at="after_commit_tx:1")
+            codes.append(await bot.wait_exit(30))
+        polls_before = len(env.fake.calls_to("getUpdates"))
+        env.start_bot()
+        await wait_log(env, COMMIT_ABANDON_LINE, within=30)
+        await env.fake.wait_until(lambda: len(env.fake.calls_to("getUpdates")) > polls_before, 15)
+        env.fake.inject(a.telegram_user_id, TEXT_TWO, 2)
+        await env.fake.wait_until(lambda: len(env.fake.sent_to(a.telegram_user_id)) >= 2, 20)
+        await asyncio.sleep(SETTLE_SECONDS)
+        sends = env.fake.sent_to(a.telegram_user_id)
+        return [
+            Check(
+                "commit loop: every process before the last died, in send or in commit",
+                codes == [CRASH_EXIT] * (1 + COMMIT_EXTRA_ATTEMPTS),
+                str(codes),
+            ),
+            Check(
+                "commit loop: u1 gets one distinct abandon line at the second bound",
+                env.log_text().count(COMMIT_ABANDON_LINE) == 1
+                and f"{COMMIT_ABANDON_LINE} learner={a.learner_key} update_id=1 attempts=7"
+                in env.log_text()
+                and ABANDON_LINE not in env.log_text(),
+            ),
+            Check(
+                "commit loop: the last process polls and answers u2",
+                len(env.fake.calls_to("getUpdates")) > polls_before
+                and len(sends) == 2
+                and sends[1].t > env.fake.handed_at[2],
+                str(len(sends)),
+            ),
+            Check(
+                "commit loop: u1 was replied to once and its rows exist once",
+                len([c for c in sends if c.t < env.fake.handed_at[2]]) == 1
+                and row_count(env, "learner_turns", a.learner_key) == 2
+                and row_count(env, "teacher_turns", a.learner_key) == 2,
+            ),
+            Check("commit loop: A's inbox is empty", await inbox_length(env, a.learner_key) == 0),
+            *env.unexpected_crashes(),
+        ]
+
+
+async def crash_in_commit_to_the_bound(env: LiveEnv, learner: Enrolment, text: str) -> list[int]:
+    """Send u1 at the cap, then die before the commit transaction on it until the bound."""
+    await env.redis.set(f"{env.redis_prefix}attempts:1", MAX_ATTEMPTS - 1, ex=3600)
+    env.fake.inject(learner.telegram_user_id, text, 1)
+    codes = []
+    for _ in range(1 + COMMIT_EXTRA_ATTEMPTS):
+        codes.append(await env.start_bot(crash_at="after_send:1").wait_exit(30))
+    return codes
+
+
+async def commit_loop_bound_before_tx_run() -> list[Check]:
+    async with live_env("commit_loop_bound_before_tx") as env:
+        a = await env.enrol("A")
+        codes = await crash_in_commit_to_the_bound(env, a, TEXT_ONE)
+        polls_before = len(env.fake.calls_to("getUpdates"))
+        env.start_bot()
+        await wait_log(env, COMMIT_ABANDON_LINE, within=30)
+        await env.fake.wait_until(lambda: len(env.fake.calls_to("getUpdates")) > polls_before, 15)
+        env.fake.inject(a.telegram_user_id, TEXT_TWO, 2)
+        await env.fake.wait_until(lambda: len(env.fake.sent_to(a.telegram_user_id)) >= 2, 20)
+        await asyncio.sleep(SETTLE_SECONDS)
+        sends = env.fake.sent_to(a.telegram_user_id)
+        return [
+            Check(
+                "commit loop before tx: every process before the last died before commit",
+                codes == [CRASH_EXIT] * (1 + COMMIT_EXTRA_ATTEMPTS),
+                str(codes),
+            ),
+            Check(
+                "commit loop before tx: u1 gets one abandon line at the bound",
+                env.log_text().count(COMMIT_ABANDON_LINE) == 1
+                and f"{COMMIT_ABANDON_LINE} learner={a.learner_key} update_id=1 attempts=7"
+                in env.log_text(),
+            ),
+            Check(
+                "commit loop before tx: one reply each, rows only for u2",
+                len(sends) == 2
+                and len([c for c in sends if c.t < env.fake.handed_at[2]]) == 1
+                and row_count(env, "learner_turns", a.learner_key) == 1
+                and row_count(env, "teacher_turns", a.learner_key) == 1,
+                str(len(sends)),
+            ),
+            Check(
+                "commit loop before tx: A's inbox is empty",
+                await inbox_length(env, a.learner_key) == 0,
+            ),
+            *env.unexpected_crashes(),
+        ]
+
+
+async def escalation_at_bound_run(label: str, text: str, item: tuple[str, str, str]) -> list[Check]:
+    async with live_env(f"escalation_bound_{label}") as env:
+        a = await env.enrol("A")
+        b = await env.enrol("B")
+        codes = await crash_in_commit_to_the_bound(env, a, text)
+        received_at = datetime.now(UTC).isoformat()
+        await Inbox(env.redis, env.redis_prefix, 10).receive(
+            b.learner_key, InboxEntry(2, TEXT_TWO, received_at)
+        )
+        past = env.start_bot(crash_at="after_send:1")
+        codes.append(await past.wait_exit(20))
+        if codes[-1] is None:
+            past.stop()
+        queued = await inbox_length(env, a.learner_key)
+        items_while_failing = escalation_rows(env, a)
+        b_replies = len(env.fake.sent_to(b.telegram_user_id))
+        env.start_bot()
+        await wait_log(env, COMMITTED_LINE, within=30)
+        await asyncio.sleep(SETTLE_SECONDS)
+        log = env.log_text()
+        pending = [
+            line
+            for line in log.splitlines()
+            if f"{PENDING_LINE} learner={a.learner_key} update_id=1 attempts=7" in line
+        ]
+        return [
+            Check(
+                f"{label} at bound: every process died before commit, past the bound too",
+                codes == [CRASH_EXIT] * (2 + COMMIT_EXTRA_ATTEMPTS),
+                str(codes),
+            ),
+            Check(
+                f"{label} at bound: past the bound u1 stays queued, logged at ERROR, no item yet",
+                queued == 1
+                and items_while_failing == []
+                and len(pending) == 2
+                and all("ERROR" in line for line in pending)
+                and COMMIT_ABANDON_LINE not in log,
+                f"queued={queued} items={items_while_failing} pending={len(pending)}",
+            ),
+            Check(
+                f"{label} at bound: B's queued message is answered past the bound",
+                b_replies == 1,
+                str(b_replies),
+            ),
+            Check(
+                f"{label} at bound: after the fault clears, exactly one item and an empty inbox",
+                escalation_rows(env, a) == [item] and await inbox_length(env, a.learner_key) == 0,
+                str(escalation_rows(env, a)),
+            ),
+            Check(
+                f"{label} at bound: A got exactly one reply",
+                len(env.fake.sent_to(a.telegram_user_id)) == 1,
+                str(len(env.fake.sent_to(a.telegram_user_id))),
+            ),
+            Check(
+                f"{label} at bound: no Telegram ID in the log",
+                str(a.telegram_user_id) not in log and str(b.telegram_user_id) not in log,
+            ),
+            *env.unexpected_crashes(),
+        ]
+
+
+async def distress_at_bound_run() -> list[Check]:
+    return await escalation_at_bound_run(
+        "distress", distress_fixture().message, ("DISTRESS", "IMMEDIATE", "OPEN")
+    )
+
+
+async def sentinel_at_bound_run() -> list[Check]:
+    return await escalation_at_bound_run(
+        "sentinel", ESCALATE.message, ("SENTINEL_ESCALATE", "DIGEST", "OPEN")
+    )
+
+
 async def redis_error_run() -> list[Check]:
     async with live_env("redis_error") as env, redis_fault_proxy() as proxy:
         a = await env.enrol("A")
@@ -390,6 +606,11 @@ async def retry() -> list[Check]:
         crash_mid_retry_run,
         crash_loop_run,
         commit_at_cap_run,
+        complete_at_cap_run,
+        commit_loop_bound_run,
+        commit_loop_bound_before_tx_run,
+        distress_at_bound_run,
+        sentinel_at_bound_run,
         redis_error_run,
         typing_on_recovery_run,
     ):
