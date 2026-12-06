@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from sidis import crashpoints
-from sidis.crashpoints import ENV_VAR
+from sidis.crashpoints import ENV_VAR, TEST_MARKERS_ENV_VAR
 from sidis.db.models import (
     ConversationTurn,
     EscalationItem,
@@ -201,3 +201,24 @@ async def test_a_crash_at_any_point_of_the_abandon_path_still_yields_one_escalat
     async with harness.sessions() as session:
         turns = await session.scalar(select(func.count()).select_from(ConversationTurn))
     assert turns == 2
+
+
+@pytest.mark.parametrize(("flag", "items"), [("1", 1), (None, 0)])
+async def test_abandon_commits_a_distress_marker_escalation_only_with_the_flag(
+    harness: Harness,  # noqa: F811
+    redis_client: aioredis.Redis,
+    monkeypatch: pytest.MonkeyPatch,
+    flag: str | None,
+    items: int,
+) -> None:
+    assert harness.learner is not None
+    key = harness.learner.learner_key
+    inbox = Inbox(redis_client, REDIS_PREFIX, 10)
+    runner = runner_for(harness, inbox)
+    if flag is None:
+        monkeypatch.delenv(TEST_MARKERS_ENV_VAR)
+    e = entry(1, f"{DISTRESS_MARKER} synthetic")
+    await inbox.receive(key, e)
+    await runner.abandon(key, e)
+    assert len(await escalations(harness.sessions)) == items
+    assert await inbox.learners() == []

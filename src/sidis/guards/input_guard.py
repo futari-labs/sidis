@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from sidis.graph.state import TurnState
-from sidis.guards.markers import DISTRESS_MARKER
+from sidis.guards.markers import DISTRESS_MARKER, honoured_markers
 from sidis.guards.normalise import normalise
 from sidis.guards.wrap import wrap_student_message
 
@@ -84,7 +84,7 @@ BLOCK_RULES: tuple[Rule, ...] = (
 
 
 def is_distress(text: str) -> bool:
-    return DISTRESS_MARKER in text
+    return DISTRESS_MARKER in honoured_markers(text)
 
 
 def classify(text: str) -> tuple[InputOutcome, list[str]]:

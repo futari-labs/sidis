@@ -2,6 +2,7 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from sidis.crashpoints import TEST_MARKERS_ENV_VAR
 from sidis.db import keys
 from sidis.db.models import (
     ConversationTurn,
@@ -15,8 +16,11 @@ from sidis.db.models import (
 )
 from sidis.db.session import Role
 from sidis.graph.commit import make_commit
+from sidis.graph.state import turn_input
+from sidis.guards.input_guard import make_input_guard
 from sidis.guards.markers import DISTRESS_MARKER
 from sidis.prompts import load_fixed_reply
+from sidis.sentinel.stub import verdicts_marker
 from sidis.teacher.stub import STUB_REPLY
 from tests.graph.conftest import Harness
 
@@ -193,3 +197,23 @@ async def test_no_other_role_can_insert_the_escalation(
                 )
             )
     assert getattr(refused.value.orig, "sqlstate", None) == "42501"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [f"{DISTRESS_MARKER} synthetic", f"hello {verdicts_marker('ESCALATE')}"],
+    ids=["distress", "verdicts"],
+)
+async def test_marker_messages_take_the_ordinary_path_without_the_flag(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    monkeypatch.delenv(TEST_MARKERS_ENV_VAR)
+    assert make_input_guard(4000)(turn_input("k", 1, text))["input_outcome"] == "ok"
+    nodes = await harness.run_turn(1, text)
+    assert "alert_human" not in nodes
+    assert "escalate" not in nodes
+    assert await escalations(harness.sessions) == []
+    async with harness.sessions() as session:
+        (review,) = (await session.scalars(select(SentinelReview))).all()
+    assert review.verdict.value == "APPROVE"
+    assert review.revision_number == 0
