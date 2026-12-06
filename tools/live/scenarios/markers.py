@@ -31,9 +31,10 @@ async def markers_off() -> list[Check]:
         env.fake.fail_chat(abandoned.telegram_user_id)
         env.start_bot(extra_env=FAST_RETRIES, markers=False)
         await env.fake.wait_until(lambda: env.fake.calls_to("getUpdates"), 15)
+        update_ids = {name: UPDATE_ID + n for n, name in enumerate([*MARKED, "abandon"])}
         for name, text in MARKED.items():
-            env.fake.inject(learners[name].telegram_user_id, text, UPDATE_ID)
-        env.fake.inject(abandoned.telegram_user_id, MARKED["distress"], UPDATE_ID)
+            env.fake.inject(learners[name].telegram_user_id, text, update_ids[name])
+        env.fake.inject(abandoned.telegram_user_id, MARKED["distress"], update_ids["abandon"])
         await wait_for_turns(env, len(MARKED))
         gave_up = await env.fake.wait_until(
             lambda: "turn abandoned" in env.log_text(), ABANDON_TIMEOUT_SECONDS
@@ -51,7 +52,7 @@ async def markers_off() -> list[Check]:
                 )
             )
         for name, learner in learners.items():
-            nodes = node_runs(env.log_text(), learner.learner_key).get(UPDATE_ID, [])
+            nodes = node_runs(env.log_text(), learner.learner_key).get(update_ids[name], [])
             checks += [
                 Check(
                     f"{name}: one APPROVE review at revision 0, the default verdict",
