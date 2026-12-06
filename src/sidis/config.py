@@ -58,6 +58,7 @@ class Settings(DatabaseSettings):
     max_concurrent_learners: int = 8
     recursion_limit: int = 25
     reply_max_chars: int = 4000
+    input_max_chars: int = 4000
     polling_timeout: int = 10
     rate_limit_per_minute: PositiveInt = 10
     admin_telegram_ids: TelegramIds = Field(default=frozenset(), repr=False, exclude=True)

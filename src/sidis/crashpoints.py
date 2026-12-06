@@ -8,10 +8,12 @@ CrashPoint = Literal[
     "after_receipt",
     "after_input_checkpoint",
     "mid_graph",
+    "after_alert_human",
     "during_send",
     "after_send",
     "after_commit_tx",
     "before_inbox_ack",
+    "after_abandon_undelivered",
 ]
 
 CRASH_POINTS: tuple[str, ...] = get_args(CrashPoint)

@@ -17,5 +17,6 @@ class GraphDeps:
     commit: CommitNode
     deliver: Deliver
     reply_max_chars: int = 4000
+    input_max_chars: int = 4000
     recursion_limit: int = 25
     probe_load_state_write: bool = False

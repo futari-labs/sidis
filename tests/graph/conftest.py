@@ -14,6 +14,7 @@ from sidis.graph.build import build_graph
 from sidis.graph.checkpoint import open_checkpointer
 from sidis.graph.commit import open_commit
 from sidis.graph.deps import Deliver, GraphDeps
+from sidis.graph.state import turn_input
 
 
 @dataclass
@@ -22,12 +23,14 @@ class Harness:
     sessions: async_sessionmaker
     delivered: list[tuple[str, str]] = field(default_factory=list)
     learner: Enrolment | None = None
+    failures: list[Exception] = field(default_factory=list)
+    """While this list holds an exception, `deliver` raises it instead of delivering."""
 
     async def run_turn(self, update_id: int, text: str) -> list[str]:
         assert self.learner is not None
         config = {"configurable": {"thread_id": self.learner.learner_key}}
         nodes: list[str] = []
-        state = {"learner_key": self.learner.learner_key, "update_id": update_id, "text": text}
+        state = turn_input(self.learner.learner_key, update_id, text)
         async for update in self.graph.astream(
             state, config, stream_mode="updates", durability="sync"
         ):
@@ -58,12 +61,15 @@ async def harness(
 ) -> AsyncIterator[Harness]:
     await seed_synthetic_chunk(sessions)
     delivered: list[tuple[str, str]] = []
+    failures: list[Exception] = []
 
     async def deliver(learner_key: str, text: str) -> bool:
+        if failures:
+            raise failures[0]
         delivered.append((learner_key, text))
         return True
 
     async with split_role_graph(database_url, role_sessions, deliver) as graph:
-        h = Harness(graph=graph, sessions=sessions, delivered=delivered)
+        h = Harness(graph=graph, sessions=sessions, delivered=delivered, failures=failures)
         h.learner = await enrol_synthetic(sessions)
         yield h

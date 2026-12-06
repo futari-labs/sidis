@@ -26,3 +26,7 @@ def review_id(learner_key: str, update_id: int, revision: int) -> uuid.UUID:
 
 def session_id(learner_key: str, update_id: int) -> uuid.UUID:
     return uuid.uuid5(SIDIS_NS, f"{learner_key}:{update_id}:session")
+
+
+def escalation_id(learner_key: str, update_id: int, source: str) -> uuid.UUID:
+    return uuid.uuid5(SIDIS_NS, f"{learner_key}:{update_id}:escalation:{source}")
