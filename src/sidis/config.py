@@ -6,7 +6,12 @@ from typing import Annotated
 
 from dotenv import dotenv_values
 from pydantic import BeforeValidator, Field, PositiveInt, SecretStr, field_validator
-from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+from pydantic_settings import (
+    BaseSettings,
+    NoDecode,
+    PydanticBaseSettingsSource,
+    SettingsConfigDict,
+)
 
 from sidis.crashpoints import LIVE_RUN_ENV_VAR, TEST_ONLY_SETTINGS
 from sidis.db.session import Role, role_url
@@ -62,6 +67,17 @@ class AnthropicSettings(BaseSettings):
     anthropic_max_output_tokens: PositiveInt = 2048
     anthropic_timeout_seconds: float = Field(default=60.0, gt=0)
     anthropic_price_table: Path | None = None
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        return (init_settings, dotenv_settings)
 
 
 class Settings(DatabaseSettings):

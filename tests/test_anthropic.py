@@ -8,8 +8,10 @@ from pathlib import Path
 import httpx2
 import pytest
 import redis.asyncio as aioredis
+import sentry_sdk
 from anthropic import DefaultAsyncHttpxClient
 from pydantic import BaseModel, ValidationError
+from sentry_sdk.transport import Transport
 from tools.live import anthropic_smoke as smoke
 
 from sidis.config import AnthropicSettings
@@ -25,6 +27,7 @@ from sidis.llm import (
     Message,
     PriceTable,
 )
+from sidis.observability import ObservabilitySettings, init_observability
 from tests.conftest import REDIS_PREFIX
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -380,3 +383,75 @@ def test_smoke_script_reports_a_failed_call_without_the_key(
     err = capsys.readouterr().err
     assert "AuthenticationError status=401" in err
     assert KEY not in err
+
+
+ENV_KEY = "sk-ant-api03-FROM-THE-ENVIRONMENT"
+
+
+def test_the_key_comes_from_dotenv_and_not_the_process_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", ENV_KEY)
+    settings = AnthropicSettings(_env_file=smoke_env(tmp_path, KEY))  # type: ignore[call-arg]
+    assert settings.anthropic_api_key is not None
+    assert settings.anthropic_api_key.get_secret_value() == KEY
+    explicit = AnthropicSettings(_env_file=None, anthropic_api_key="from-the-constructor")  # type: ignore[call-arg]
+    assert explicit.anthropic_api_key is not None
+    assert explicit.anthropic_api_key.get_secret_value() == "from-the-constructor"
+
+
+def test_a_key_in_the_environment_alone_is_no_key_and_the_smoke_script_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", ENV_KEY)
+    settings = AnthropicSettings(_env_file=smoke_env(tmp_path, ""))  # type: ignore[call-arg]
+    assert settings.anthropic_api_key is None or not settings.anthropic_api_key.get_secret_value()
+    recorder = Recorder()
+    http_client = DefaultAsyncHttpxClient(transport=httpx2.MockTransport(recorder))
+    assert smoke.main([], smoke_env(tmp_path, ""), http_client) == 2
+    err = capsys.readouterr().err
+    assert "ANTHROPIC_API_KEY is not set" in err
+    assert ENV_KEY not in err
+    assert recorder.requests == []
+
+
+class MemoryTransport(Transport):
+    events: list[dict]
+
+    def __init__(self, options: dict | None = None) -> None:
+        super().__init__(options)
+        self.events = []
+
+    def capture_envelope(self, envelope: object) -> None:
+        for item in envelope.items:  # type: ignore[attr-defined]
+            if item.type == "event":
+                self.events.append(item.payload.json)
+
+
+async def test_sentry_does_not_capture_the_sdk_error_text(
+    redis_client: aioredis.Redis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    transport = MemoryTransport()
+    real_init = sentry_sdk.init
+    monkeypatch.setattr(sentry_sdk, "init", lambda **kw: real_init(transport=transport, **kw))
+    observability = init_observability(
+        ObservabilitySettings(sentry_dsn="http://public@127.0.0.1:1/1")
+    )
+    try:
+        with pytest.raises(LLMPermanentError):
+            await client_for(redis_client, provider_for(Recorder(failing(401)))).complete(
+                ASK, Answer
+            )
+        observability.flush()
+    finally:
+        sentry_sdk.get_client().close()
+    dump = json.dumps(transport.events)
+    assert not [
+        e
+        for e in transport.events
+        if any(
+            v.get("mechanism", {}).get("type") == "anthropic"
+            for v in e.get("exception", {}).get("values", [])
+        )
+    ]
+    assert f"echo {STUDENT_TEXT}" not in dump
